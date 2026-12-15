@@ -88,7 +88,7 @@ jobs:
                   sys.exit(f"ERROR: invalid destination folder component: {part!r}")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"download_url={raw_url}\\n")
+              output.write(f"download_url={raw_url}\n")
 
           override = os.environ.get("OUTPUT_FILENAME", "").strip()
           if override:
