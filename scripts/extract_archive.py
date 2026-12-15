@@ -23,7 +23,11 @@ def safe_relative(raw_name):
         fail(f"unsafe archive path: {raw_name!r}")
     trimmed = raw_name.rstrip("/")
     parts = [part for part in trimmed.split("/") if part not in ("", ".")]
-    if not parts or any(part == ".." for part in parts):
+    if any(part == ".." for part in parts):
+        fail(f"unsafe archive path: {raw_name!r}")
+    if not parts:
+        if raw_name.rstrip("/") == ".":
+            return None
         fail(f"unsafe archive path: {raw_name!r}")
     for part in parts:
         if (len(part) > 255 or not all(ch in ALLOWED for ch in part)
@@ -66,6 +70,8 @@ def extract_zip(source, root, counter):
     with zipfile.ZipFile(source) as archive:
         for info in archive.infolist():
             relative = safe_relative(info.filename)
+            if relative is None:
+                continue
             mode = (info.external_attr >> 16) & 0xFFFF
             if stat.S_ISLNK(mode):
                 fail(f"symbolic links are not allowed in ZIP archives: {info.filename}")
@@ -86,6 +92,8 @@ def extract_tar(source, root, counter):
     with tarfile.open(source, "r:*") as archive:
         for member in archive:
             relative = safe_relative(member.name)
+            if relative is None:
+                continue
             if member.isdir():
                 root.joinpath(*relative.parts).mkdir(parents=True, exist_ok=True)
                 continue
