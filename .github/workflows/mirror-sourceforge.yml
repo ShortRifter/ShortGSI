@@ -1,0 +1,232 @@
+name: Mirror download to SourceForge
+
+on:
+  workflow_dispatch:
+    inputs:
+      download_url:
+        description: Direct HTTP(S) download URL
+        required: true
+        type: string
+      destination_path:
+        description: SourceForge destination folder path (created automatically; blank means project root)
+        required: false
+        default: Pixel/Mantainer/ShortRifter
+        type: string
+      filename:
+        description: Optional output filename (leave blank to use the URL filename)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sourceforge-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Download and upload to SourceForge
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      DOWNLOAD_URL: ${{ inputs.download_url }}
+      DESTINATION_PATH: ${{ inputs.destination_path }}
+      OUTPUT_FILENAME: ${{ inputs.filename }}
+      SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
+      SOURCEFORGE_SSH_PRIVATE_KEY: ${{ secrets.SOURCEFORGE_SSH_PRIVATE_KEY }}
+
+    steps:
+      - name: Install transfer tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl openssh-client rsync python3
+
+      - name: Validate inputs and download file
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          python3 <<'PY'
+          import os
+          import re
+          import sys
+          from urllib.parse import unquote, urlsplit
+
+          url = os.environ.get("DOWNLOAD_URL", "").strip()
+          parsed = urlsplit(url)
+          if parsed.scheme not in ("http", "https") or not parsed.hostname:
+              sys.exit("ERROR: enter a direct HTTP(S) download URL.")
+          if parsed.username or parsed.password:
+              sys.exit("ERROR: do not put credentials inside the download URL.")
+
+          # SourceForge permits: -_ +.,=#~@!()[]a-zA-Z0-9
+          allowed = re.compile(r"^[A-Za-z0-9_ +.,=+#~@!()\[\]-]+$")
+
+          raw_path = os.environ.get("DESTINATION_PATH", "").strip()
+          if "\n" in raw_path or "\r" in raw_path or "\x00" in raw_path:
+              sys.exit("ERROR: destination path contains an invalid control character.")
+          raw_path = raw_path.strip("/")
+          parts = raw_path.split("/") if raw_path else []
+          for part in parts:
+              if (part in ("", ".", "..") or len(part) > 255
+                      or not allowed.fullmatch(part)
+                      or part.startswith((".", " "))
+                      or part.endswith(" ")):
+                  sys.exit(f"ERROR: invalid SourceForge directory name: {part!r}")
+
+          override = os.environ.get("OUTPUT_FILENAME", "").strip()
+          filename = override or unquote(parsed.path.rsplit("/", 1)[-1])
+          if (not filename or filename in (".", "..") or len(filename) > 255
+                  or not allowed.fullmatch(filename)
+                  or filename.startswith((".", " "))
+                  or filename.endswith(" ")):
+              sys.exit("ERROR: invalid or missing filename. Set a valid filename in the workflow input.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"filename={filename}\n")
+              out.write(f"destination_path={'/'.join(parts)}\n")
+          PY
+
+          filename=""
+          destination_path=""
+          while IFS='=' read -r key value; do
+            case "$key" in
+              filename) filename="$value" ;;
+              destination_path) destination_path="$value" ;;
+            esac
+          done < "$GITHUB_OUTPUT"
+
+          echo "Downloading file..."
+          curl --fail --show-error --location \\
+            --retry 3 --retry-all-errors \\
+            --connect-timeout 30 --max-time 21600 \\
+            --proto '=http,https' --proto-redir '=http,https' \\
+            --max-filesize 10000000000 \\
+            --output "$filename" "$DOWNLOAD_URL"
+
+          file_size="$(stat -c '%s' -- "$filename")"
+          if (( file_size > 10000000000 )); then
+            echo "ERROR: SourceForge does not replicate files larger than 10 GB."
+            exit 1
+          fi
+          echo "Downloaded $filename ($file_size bytes)."
+
+      - name: Create destination folders and upload
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          : "${SOURCEFORGE_USERNAME:?Add SOURCEFORGE_USERNAME in repository Actions secrets}"
+          : "${SOURCEFORGE_SSH_PRIVATE_KEY:?Add SOURCEFORGE_SSH_PRIVATE_KEY in repository Actions secrets}"
+
+          filename=""
+          destination_path=""
+          while IFS='=' read -r key value; do
+            case "$key" in
+              filename) filename="$value" ;;
+              destination_path) destination_path="$value" ;;
+            esac
+          done < "$GITHUB_OUTPUT"
+
+          remote_dir="/home/frs/project/shortgsi"
+          if [[ -n "$destination_path" ]]; then
+            remote_dir="$remote_dir/$destination_path"
+          fi
+
+          eval "$(ssh-agent -s)"
+          trap 'ssh-agent -k >/dev/null 2>&1 || true; rm -f "$RUNNER_TEMP/sf_keyscan" "$RUNNER_TEMP/sf_known_hosts" "$RUNNER_TEMP/sf_mkdir.batch" "$RUNNER_TEMP/sf_upload.batch" "$RUNNER_TEMP/sf_hostkey.pub"' EXIT
+
+          printf '%s\\n' "$SOURCEFORGE_SSH_PRIVATE_KEY" | tr -d '\\r' | ssh-add -
+
+          # Pin host keys to the SHA-256 fingerprints SourceForge publishes for frs.sourceforge.net.
+          ssh-keyscan -T 20 -t ed25519,ecdsa,rsa frs.sourceforge.net > "$RUNNER_TEMP/sf_keyscan" 2>/dev/null
+          : > "$RUNNER_TEMP/sf_known_hosts"
+
+          while read -r host keytype keydata; do
+            [[ -n "${host:-}" && -n "${keytype:-}" && -n "${keydata:-}" ]] || continue
+            printf '%s %s\\n' "$keytype" "$keydata" > "$RUNNER_TEMP/sf_hostkey.pub"
+            fingerprint="$(ssh-keygen -lf "$RUNNER_TEMP/sf_hostkey.pub" -E sha256 | awk '{print $2}')"
+            case "$fingerprint" in
+              SHA256:QAAxYkf0iI/tc9oGa0xSsVOAzJBZstcO8HqGKfjpxcY|SHA256:209BDmH3jsRyO9UeGPPgLWPSegKmYCBIya0nR/AWWCY|SHA256:xB2rnn0NUjZ/E0IXQp4gyPqc7U7gjcw7G26RhkDyk90)
+                printf '%s %s %s\\n' "$host" "$keytype" "$keydata" >> "$RUNNER_TEMP/sf_known_hosts"
+                ;;
+            esac
+          done < "$RUNNER_TEMP/sf_keyscan"
+
+          if [[ ! -s "$RUNNER_TEMP/sf_known_hosts" ]]; then
+            echo "ERROR: frs.sourceforge.net did not present a host key matching SourceForge's published fingerprints."
+            exit 1
+          fi
+          chmod 600 "$RUNNER_TEMP/sf_known_hosts"
+
+          # SFTP creates directories one component at a time. '-mkdir' ignores
+          # the expected 'already exists' error; an unusable path still makes
+          # the subsequent upload fail.
+          python3 <<'PY'
+          import os
+          base = "/home/frs/project/shortgsi"
+          parts = [p for p in os.environ.get("DESTINATION_PATH", "").strip("/").split("/") if p]
+          lines = []
+          current = base
+          for part in parts:
+              current += "/" + part
+              lines.append(f'-mkdir "{current}"')
+          lines.append("quit")
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "sf_mkdir.batch"), "w", encoding="utf-8") as f:
+              f.write("\\n".join(lines) + "\\n")
+          PY
+
+          ssh_options=(
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=$RUNNER_TEMP/sf_known_hosts"
+            -o IdentitiesOnly=yes
+            -o PreferredAuthentications=publickey
+            -o PasswordAuthentication=no
+            -o ServerAliveInterval=30
+            -o ServerAliveCountMax=3
+          )
+
+          sftp -b "$RUNNER_TEMP/sf_mkdir.batch" "${ssh_options[@]}" \\
+            "$SOURCEFORGE_USERNAME@frs.sourceforge.net"
+
+          file_size="$(stat -c '%s' -- "$filename")"
+          if (( file_size >= 104857600 )); then
+            echo "Using resumable rsync for this large file."
+            # Folder and filename validation above excludes quote characters,
+            # so the remote path can be safely single-quoted for rsync's shell.
+            remote_target="$SOURCEFORGE_USERNAME@frs.sourceforge.net:'$remote_dir/'"
+            rsync -av --partial --human-readable --progress \\
+              -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/sf_known_hosts -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o ServerAliveInterval=30 -o ServerAliveCountMax=3" \\
+              -- "$filename" "$remote_target"
+          else
+            printf 'put "%s" "%s/%s"\\nquit\\n' "$filename" "$remote_dir" "$filename" > "$RUNNER_TEMP/sf_upload.batch"
+            sftp -b "$RUNNER_TEMP/sf_upload.batch" "${ssh_options[@]}" \\
+              "$SOURCEFORGE_USERNAME@frs.sourceforge.net"
+          fi
+
+          sha256="$(sha256sum -- "$filename" | awk '{print $1}')"
+          file_size="$(stat -c '%s' -- "$filename")"
+          download_url="$(python3 - "$destination_path" "$filename" <<'PY'
+          import sys
+          from urllib.parse import quote
+          path, name = sys.argv[1], sys.argv[2]
+          base = "https://sourceforge.net/projects/shortgsi/files/"
+          if path:
+              base += quote(path, safe="/") + "/"
+          print(base + quote(name, safe="") + "/download")
+          PY
+          )"
+
+          {
+            echo "## SourceForge upload complete"
+            echo
+            echo "- **Folder:** `$destination_path`"
+            echo "- **Filename:** `$filename`"
+            echo "- **Size:** $file_size bytes"
+            echo "- **SHA-256:** `$sha256`"
+            echo "- **Download:** $download_url"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Upload completed: $download_url"
