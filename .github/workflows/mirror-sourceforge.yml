@@ -161,52 +161,76 @@ jobs:
             )
           fi
 
-          if [[ -n "$OUTPUT_FILENAME" ]]; then
-            echo "Using requested filename: $OUTPUT_FILENAME"
-            aria2c "${aria2_options[@]}" \
-              --dir="$download_dir" \
-              --out="$OUTPUT_FILENAME" \
-              --content-disposition=false \
-              "$download_url"
-            filename="$OUTPUT_FILENAME"
-          else
-            echo "Downloading with automatic filename detection and up to 16 connections..."
-            aria2c "${aria2_options[@]}" \
-              --dir="$download_dir" \
-              --content-disposition=true \
-              "$download_url"
+          echo "Downloading with server-provided filename so its real extension is preserved..."
+          aria2c "${aria2_options[@]}" \
+            --dir="$download_dir" \
+            --content-disposition=true \
+            "$download_url"
 
-            # aria2 uses Content-Disposition when available, and otherwise
-            # falls back to the final URL filename.
-            filename="$(python3 - "$download_dir" <<'PY'
+          # Detect the actual downloaded name first. If the user supplied a
+          # filename, use it as a basename while retaining the source extension.
+          filename="$(python3 - "$download_dir" "$OUTPUT_FILENAME" <<'PY'
+          import os
           import sys
           from pathlib import Path
 
           root = Path(sys.argv[1])
+          requested = sys.argv[2].strip()
           files = [
               p for p in root.iterdir()
               if p.is_file() and not p.name.endswith(".aria2")
           ]
           if len(files) != 1:
               raise SystemExit(
-                  "ERROR: could not determine one downloaded filename. "
-                  "Enter a filename override in the workflow form."
+                  "ERROR: could not determine one downloaded filename from the server response."
               )
 
-          name = files[0].name
+          downloaded = files[0]
+          original = downloaded.name
+          lower = original.lower()
+          compound = (".tar.gz", ".tar.xz")
+          suffix = next((ext for ext in compound if lower.endswith(ext)), None)
+          if suffix is None:
+              suffix = downloaded.suffix
+
           allowed = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ +.,=+#~@!()-[]")
-          if (not name or name in (".", "..") or "/" in name or "\\" in name
-                  or len(name) > 255 or not all(ch in allowed for ch in name)
-                  or name.startswith((".", " ")) or name.endswith(" ")):
-              raise SystemExit(
-                  "ERROR: the server returned an unsupported filename. "
-                  "Enter a filename override in the workflow form."
-              )
-          print(name)
+          if requested:
+              # Treat the input as a name, not as the authority for the extension.
+              requested_lower = requested.lower()
+              requested_suffix = next((ext for ext in compound if requested_lower.endswith(ext)), None)
+              if requested_suffix is None:
+                  requested_suffix = Path(requested).suffix
+              stem = requested[:-len(requested_suffix)] if requested_suffix else requested
+              if (not stem or stem in (".", "..") or "/" in stem or "\\" in stem
+                      or len(stem) > 255 or not all(ch in allowed for ch in stem)
+                      or stem.startswith((".", " ")) or stem.endswith(" ")):
+                  raise SystemExit("ERROR: invalid filename override.")
+              if not suffix:
+                  suffix = requested_suffix
+              if not suffix:
+                  raise SystemExit(
+                      "ERROR: the server did not provide a file extension. "
+                      "Enter a filename including its extension, or use a URL that returns a filename."
+                  )
+              final_name = stem + suffix
+              target = root / final_name
+              if target != downloaded:
+                  if target.exists():
+                      raise SystemExit(f"ERROR: target filename already exists: {final_name}")
+                  downloaded.rename(target)
+              print(final_name)
+          else:
+              if (not original or original in (".", "..") or "/" in original or "\\" in original
+                      or len(original) > 255 or not all(ch in allowed for ch in original)
+                      or original.startswith((".", " ")) or original.endswith(" ")):
+                  raise SystemExit(
+                      "ERROR: the server returned an unsupported filename. "
+                      "Enter a filename override in the workflow form."
+                  )
+              print(original)
           PY
-            )"
-            echo "Detected filename: $filename"
-          fi
+          )"
+          echo "Final filename: $filename"
           file_size="$(stat -c '%s' -- "$download_dir/$filename")"
           if (( file_size > 10000000000 )); then
             echo "ERROR: SourceForge does not mirror individual files larger than 10 GB."
