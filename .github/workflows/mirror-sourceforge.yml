@@ -426,24 +426,39 @@ jobs:
           if count == 0:
               fail("archive contains no files.")
 
+          extracted = [p for p in root.rglob("*") if p.is_file()]
           requested = sys.argv[3].strip()
-          if requested:
-              extracted = [p for p in root.rglob("*") if p.is_file()]
-              if len(extracted) != 1:
-                  fail("a custom extracted filename can only be applied when the archive contains exactly one file.")
-              requested_path = Path(requested)
-              stem = requested_path.stem if requested_path.suffix else requested
-              if (not stem or stem in (".", "..") or "/" in stem or "\\" in stem
-                      or len(stem) > 255 or not all(c in ALLOWED for c in stem)
-                      or stem.startswith((".", " ")) or stem.endswith(" ")):
-                  fail("invalid custom extracted filename.")
+
+          # Remove the complete archive extension to derive a useful image name.
+          archive_stem = source.name
+          for suffix in (".tar.gz", ".tar.xz", ".tgz", ".txz", ".zip", ".gz", ".xz", ".tar"):
+              if archive_stem.lower().endswith(suffix):
+                  archive_stem = archive_stem[:-len(suffix)]
+                  break
+
+          if requested and len(extracted) != 1:
+              fail("a custom extracted filename can only be applied when the archive contains exactly one file.")
+
+          if len(extracted) == 1:
               original = extracted[0]
-              target = original.with_name(stem + original.suffix)
-              if target != original:
-                  if target.exists():
-                      fail(f"renamed extracted file already exists: {target.name}")
-                  original.rename(target)
-              print(f"Renamed extracted file: {original.name} -> {target.name}")
+              stem = ""
+              if requested:
+                  requested_path = Path(requested)
+                  stem = requested_path.stem if requested_path.suffix else requested
+              elif original.name.lower() == "system.img":
+                  stem = archive_stem
+
+              if stem:
+                  if (not stem or stem in (".", "..") or "/" in stem or "\\" in stem
+                          or len(stem) > 255 or not all(c in ALLOWED for c in stem)
+                          or stem.startswith((".", " ")) or stem.endswith(" ")):
+                      fail("invalid custom or derived extracted filename.")
+                  target = original.with_name(stem + original.suffix)
+                  if target != original:
+                      if target.exists():
+                          fail(f"renamed extracted file already exists: {target.name}")
+                      original.rename(target)
+                      print(f"Renamed extracted file: {original.name} -> {target.name}")
 
           print(f"Extracted {count} file(s), {total[0]} bytes from {kind}.")
           PY
@@ -491,23 +506,49 @@ jobs:
           export SSHPASS="$SOURCEFORGE_PASSWORD"
 
           # Verify the SSH server against SourceForge's published fingerprints.
-          ssh-keyscan -T 20 -t ed25519,ecdsa,rsa frs.sourceforge.net \
-            > "$RUNNER_TEMP/sourceforge_keyscan" 2>/dev/null
-          : > "$RUNNER_TEMP/sourceforge_known_hosts"
+          # Retry briefly for transient connection failures, but never bypass pinning.
+          keyscan_file="$RUNNER_TEMP/sourceforge_keyscan"
+          keyscan_error="$RUNNER_TEMP/sourceforge_keyscan_error"
+          : > "$keyscan_file"
+          : > "$keyscan_error"
+          for attempt in 1 2 3; do
+            : > "$keyscan_file"
+            : > "$keyscan_error"
+            ssh-keyscan -T 20 -t ed25519,ecdsa,rsa frs.sourceforge.net \
+              > "$keyscan_file" 2> "$keyscan_error" || true
+            [[ -s "$keyscan_file" ]] && break
+            if [[ "$attempt" -lt 3 ]]; then
+              echo "SourceForge SSH did not return host keys (attempt $attempt/3); retrying..."
+              sleep 10
+            fi
+          done
 
+          if [[ ! -s "$keyscan_file" ]]; then
+            echo "::error title=SourceForge FRS SSH unavailable::frs.sourceforge.net:22 did not return an SSH host key after 3 attempts."
+            if [[ -s "$keyscan_error" ]]; then
+              cat "$keyscan_error" >&2
+            fi
+            echo "This usually indicates a SourceForge-side SSH outage or network failure, not a bad account password."
+            exit 1
+          fi
+
+          : > "$RUNNER_TEMP/sourceforge_known_hosts"
           while read -r host keytype keydata; do
-            [[ -n "${host:-}" && -n "${keytype:-}" && -n "${keydata:-}" ]] || continue
+            [[ -n "$host" && -n "$keytype" && -n "$keydata" ]] || continue
             printf '%s %s\n' "$keytype" "$keydata" > "$RUNNER_TEMP/sourceforge_hostkey.pub"
             fingerprint="$(ssh-keygen -lf "$RUNNER_TEMP/sourceforge_hostkey.pub" -E sha256 | awk '{print $2}')"
             case "$fingerprint" in
               SHA256:QAAxYkf0iI/tc9oGa0xSsVOAzJBZstcO8HqGKfjpxcY|SHA256:209BDmH3jsRyO9UeGPPgLWPSegKmYCBIya0nR/AWWCY|SHA256:xB2rnn0NUjZ/E0IXQp4gyPqc7U7gjcw7G26RhkDyk90)
                 printf '%s %s %s\n' "$host" "$keytype" "$keydata" >> "$RUNNER_TEMP/sourceforge_known_hosts"
                 ;;
+              *)
+                echo "Ignoring unrecognized SourceForge host key fingerprint: $keytype $fingerprint" >&2
+                ;;
             esac
-          done < "$RUNNER_TEMP/sourceforge_keyscan"
+          done < "$keyscan_file"
 
           if [[ ! -s "$RUNNER_TEMP/sourceforge_known_hosts" ]]; then
-            echo "ERROR: frs.sourceforge.net did not present a host key matching SourceForge's published fingerprints."
+            echo "::error title=SourceForge SSH host-key mismatch::The server returned SSH keys, but none matched SourceForge's published fingerprints. Refusing to send credentials."
             exit 1
           fi
           chmod 600 "$RUNNER_TEMP/sourceforge_known_hosts"
