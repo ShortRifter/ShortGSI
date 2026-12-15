@@ -35,9 +35,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      DOWNLOAD_URL: \${{ inputs.download_url }}
-      SOURCEFORGE_USERNAME: \${{ secrets.SOURCEFORGE_USERNAME }}
-      SOURCEFORGE_PASSWORD: \${{ secrets.SOURCEFORGE_PASSWORD }}
+      DOWNLOAD_URL: ${{ inputs.download_url }}
+      SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
+      SOURCEFORGE_PASSWORD: ${{ secrets.SOURCEFORGE_PASSWORD }}
 
     steps:
       - name: Checkout repository
@@ -52,9 +52,9 @@ jobs:
         id: download
         shell: bash
         env:
-          DESTINATION_PATH: \${{ inputs.destination_path }}
-          OUTPUT_FILENAME: \${{ inputs.filename }}
-          EXTRACT_ARCHIVE: \${{ inputs.extract_archive }}
+          DESTINATION_PATH: ${{ inputs.destination_path }}
+          OUTPUT_FILENAME: ${{ inputs.filename }}
+          EXTRACT_ARCHIVE: ${{ inputs.extract_archive }}
         run: |
           set -Eeuo pipefail
 
@@ -101,8 +101,8 @@ jobs:
           destination_path=""
           while IFS= read -r line; do
             case "$line" in
-              filename=*) filename="\${line#filename=}" ;;
-              destination_path=*) destination_path="\${line#destination_path=}" ;;
+              filename=*) filename="${line#filename=}" ;;
+              destination_path=*) destination_path="${line#destination_path=}" ;;
             esac
           done < "$GITHUB_OUTPUT"
 
@@ -122,7 +122,7 @@ jobs:
           fi
 
           mkdir -p "$RUNNER_TEMP/shortgsi_upload"
-          if [[ "\${EXTRACT_ARCHIVE,,}" == "true" ]]; then
+          if [[ "${EXTRACT_ARCHIVE,,}" == "true" ]]; then
             echo "Extracting archive..."
             python3 scripts/extract_archive.py \
               "$RUNNER_TEMP/shortgsi_download/$filename" \
@@ -156,12 +156,12 @@ jobs:
       - name: Create destination path and upload
         shell: bash
         env:
-          DESTINATION_PATH: \${{ steps.download.outputs.destination_path }}
+          DESTINATION_PATH: ${{ steps.download.outputs.destination_path }}
         run: |
           set -Eeuo pipefail
 
-          : "\${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
-          : "\${SOURCEFORGE_PASSWORD:?Missing SOURCEFORGE_PASSWORD repository secret}"
+          : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
+          : "${SOURCEFORGE_PASSWORD:?Missing SOURCEFORGE_PASSWORD repository secret}"
 
           remote_dir="/home/frs/project/shortgsi"
           if [[ -n "$DESTINATION_PATH" ]]; then
@@ -176,7 +176,7 @@ jobs:
           : > "$RUNNER_TEMP/sourceforge_known_hosts"
 
           while read -r host keytype keydata; do
-            [[ -n "\${host:-}" && -n "\${keytype:-}" && -n "\${keydata:-}" ]] || continue
+            [[ -n "${host:-}" && -n "${keytype:-}" && -n "${keydata:-}" ]] || continue
             printf '%s %s\n' "$keytype" "$keydata" > "$RUNNER_TEMP/sourceforge_hostkey.pub"
             fingerprint="$(ssh-keygen -lf "$RUNNER_TEMP/sourceforge_hostkey.pub" -E sha256 | awk '{print $2}')"
             case "$fingerprint" in
@@ -205,8 +205,8 @@ jobs:
 
           unset SSHPASS
 
-          file_count="\${{ steps.download.outputs.file_count }}"
-          total_bytes="\${{ steps.download.outputs.total_bytes }}"
+          file_count="${{ steps.download.outputs.file_count }}"
+          total_bytes="${{ steps.download.outputs.total_bytes }}"
           dir_url="$(python3 - "$DESTINATION_PATH" <<'PY'
           import sys
           from urllib.parse import quote
@@ -226,7 +226,7 @@ jobs:
             echo "- **Total size:** $total_bytes bytes"
             if [[ "$file_count" == "1" ]]; then
               uploaded_file="$(find "$RUNNER_TEMP/shortgsi_upload" -type f -printf '%P\n' | head -n 1)"
-              file_url="$dir_url$(python3 -c 'from urllib.parse import quote; import sys; print(quote(sys.argv[1], safe=""))' "$uploaded_file")/download"
+              file_url="$dir_url$(python3 -c 'from urllib.parse import quote; import sys; print(quote(sys.argv[1], safe="/"))' "$uploaded_file")/download"
               echo "- **Download:** $file_url"
             else
               echo "- **SourceForge folder:** $dir_url"
