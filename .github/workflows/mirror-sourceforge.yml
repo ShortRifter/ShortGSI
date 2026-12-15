@@ -50,53 +50,53 @@ jobs:
         run: |
           set -Eeuo pipefail
 
-            # Verify the SSH server against SourceForge's published fingerprints.
-            # Retry briefly for transient connection failures, but never bypass pinning.
-            keyscan_file="$RUNNER_TEMP/sourceforge_keyscan"
-            keyscan_error="$RUNNER_TEMP/sourceforge_keyscan_error"
+          # Verify the SSH server against SourceForge's published fingerprints.
+          # Retry briefly for transient connection failures, but never bypass pinning.
+          keyscan_file="$RUNNER_TEMP/sourceforge_keyscan"
+          keyscan_error="$RUNNER_TEMP/sourceforge_keyscan_error"
+          : > "$keyscan_file"
+          : > "$keyscan_error"
+          for attempt in 1 2 3; do
             : > "$keyscan_file"
             : > "$keyscan_error"
-            for attempt in 1 2 3; do
-              : > "$keyscan_file"
-              : > "$keyscan_error"
-              ssh-keyscan -T 20 -t ed25519,ecdsa,rsa frs.sourceforge.net \
-                > "$keyscan_file" 2> "$keyscan_error" || true
-              [[ -s "$keyscan_file" ]] && break
-              if [[ "$attempt" -lt 3 ]]; then
-                echo "SourceForge SSH did not return host keys (attempt $attempt/3); retrying..."
-                sleep 10
-              fi
-            done
-  
-            if [[ ! -s "$keyscan_file" ]]; then
-              echo "::error title=SourceForge FRS SSH unavailable::frs.sourceforge.net:22 did not return an SSH host key after 3 attempts."
-              if [[ -s "$keyscan_error" ]]; then
-                cat "$keyscan_error" >&2
-              fi
-              echo "This usually indicates a SourceForge-side SSH outage or network failure, not a bad account password."
-              exit 1
+            ssh-keyscan -T 20 -t ed25519,ecdsa,rsa frs.sourceforge.net \
+              > "$keyscan_file" 2> "$keyscan_error" || true
+            [[ -s "$keyscan_file" ]] && break
+            if [[ "$attempt" -lt 3 ]]; then
+              echo "SourceForge SSH did not return host keys (attempt $attempt/3); retrying..."
+              sleep 10
             fi
-  
-            : > "$RUNNER_TEMP/sourceforge_known_hosts"
-            while read -r host keytype keydata; do
-              [[ -n "$host" && -n "$keytype" && -n "$keydata" ]] || continue
-              printf '%s %s\n' "$keytype" "$keydata" > "$RUNNER_TEMP/sourceforge_hostkey.pub"
-              fingerprint="$(ssh-keygen -lf "$RUNNER_TEMP/sourceforge_hostkey.pub" -E sha256 | awk '{print $2}')"
-              case "$fingerprint" in
-                SHA256:QAAxYkf0iI/tc9oGa0xSsVOAzJBZstcO8HqGKfjpxcY|SHA256:209BDmH3jsRyO9UeGPPgLWPSegKmYCBIya0nR/AWWCY|SHA256:xB2rnn0NUjZ/E0IXQp4gyPqc7U7gjcw7G26RhkDyk90)
-                  printf '%s %s %s\n' "$host" "$keytype" "$keydata" >> "$RUNNER_TEMP/sourceforge_known_hosts"
-                  ;;
-                *)
-                  echo "Ignoring unrecognized SourceForge host key fingerprint: $keytype $fingerprint" >&2
-                  ;;
-              esac
-            done < "$keyscan_file"
-  
-            if [[ ! -s "$RUNNER_TEMP/sourceforge_known_hosts" ]]; then
-              echo "::error title=SourceForge SSH host-key mismatch::The server returned SSH keys, but none matched SourceForge's published fingerprints. Refusing to send credentials."
-              exit 1
+          done
+
+          if [[ ! -s "$keyscan_file" ]]; then
+            echo "::error title=SourceForge FRS SSH unavailable::frs.sourceforge.net:22 did not return an SSH host key after 3 attempts."
+            if [[ -s "$keyscan_error" ]]; then
+              cat "$keyscan_error" >&2
             fi
-            chmod 600 "$RUNNER_TEMP/sourceforge_known_hosts"
+            echo "This usually indicates a SourceForge-side SSH outage or network failure, not a bad account password."
+            exit 1
+          fi
+
+          : > "$RUNNER_TEMP/sourceforge_known_hosts"
+          while read -r host keytype keydata; do
+            [[ -n "$host" && -n "$keytype" && -n "$keydata" ]] || continue
+            printf '%s %s\n' "$keytype" "$keydata" > "$RUNNER_TEMP/sourceforge_hostkey.pub"
+            fingerprint="$(ssh-keygen -lf "$RUNNER_TEMP/sourceforge_hostkey.pub" -E sha256 | awk '{print $2}')"
+            case "$fingerprint" in
+              SHA256:QAAxYkf0iI/tc9oGa0xSsVOAzJBZstcO8HqGKfjpxcY|SHA256:209BDmH3jsRyO9UeGPPgLWPSegKmYCBIya0nR/AWWCY|SHA256:xB2rnn0NUjZ/E0IXQp4gyPqc7U7gjcw7G26RhkDyk90)
+                printf '%s %s %s\n' "$host" "$keytype" "$keydata" >> "$RUNNER_TEMP/sourceforge_known_hosts"
+                ;;
+              *)
+                echo "Ignoring unrecognized SourceForge host key fingerprint: $keytype $fingerprint" >&2
+                ;;
+            esac
+          done < "$keyscan_file"
+
+          if [[ ! -s "$RUNNER_TEMP/sourceforge_known_hosts" ]]; then
+            echo "::error title=SourceForge SSH host-key mismatch::The server returned SSH keys, but none matched SourceForge's published fingerprints. Refusing to send credentials."
+            exit 1
+          fi
+          chmod 600 "$RUNNER_TEMP/sourceforge_known_hosts"
 
       - name: Validate inputs and download
         id: download
@@ -261,8 +261,8 @@ jobs:
             --content-disposition=true \
             "$download_url"
 
-          # Detect the actual downloaded name first. If the user supplied a
-          # filename, use it as a basename while retaining the source extension.
+          # Detect the actual downloaded name first. In extraction mode, keep the
+          # archive untouched and apply any filename override to the extracted file.
           filename="$(python3 - "$download_dir" "$OUTPUT_FILENAME" "$EXTRACT_ARCHIVE" <<'PY'
           import os
           import sys
