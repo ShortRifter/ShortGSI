@@ -97,7 +97,7 @@ jobs:
                           candidate = attrs.get("src") if tag in ("video", "audio", "source") else None
                           if not candidate and tag == "a":
                               href = attrs.get("href", "")
-                              if attrs.get("download") or re.search(r"\\.(zip|7z|rar|gz|xz|tar|img|iso|apk|mp4|mkv|pdf)(?:$|\\?)", href, re.I):
+                              if attrs.get("download") or re.search(r"[.](zip|7z|rar|gz|xz|tar|img|iso|apk|mp4|mkv|pdf)(?:$|[?])", href, re.I):
                                   candidate = href
                           if candidate and candidate.startswith("https://"):
                               self.urls.append(candidate)
