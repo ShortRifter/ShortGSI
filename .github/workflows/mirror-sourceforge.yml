@@ -76,6 +76,47 @@ jobs:
           if parsed.username or parsed.password:
               sys.exit("ERROR: credentials must not be embedded in the URL.")
 
+          # Resolve public Telegram post links to media URLs exposed by Telegram's web preview.
+          host = (parsed.hostname or "").lower()
+          if host in ("t.me", "www.t.me", "telegram.me", "www.telegram.me"):
+              match = re.fullmatch(r"/(?:s/)?([A-Za-z0-9_]+)/([0-9]+)/?", parsed.path)
+              if not match:
+                  sys.exit("ERROR: Telegram links must point to one public channel post, e.g. t.me/channel/123.")
+              channel, message_id = match.groups()
+              preview_url = f"https://t.me/s/{channel}/{message_id}"
+              print(f"Resolving public Telegram post: {channel}/{message_id}")
+              try:
+                  from html.parser import HTMLParser
+                  from urllib.request import Request, urlopen
+                  class MediaParser(HTMLParser):
+                      def __init__(self):
+                          super().__init__()
+                          self.urls = []
+                      def handle_starttag(self, tag, attrs):
+                          attrs = dict(attrs)
+                          candidate = attrs.get("src") if tag in ("video", "audio", "source") else None
+                          if not candidate and tag == "a":
+                              href = attrs.get("href", "")
+                              if attrs.get("download") or re.search(r"\\.(zip|7z|rar|gz|xz|tar|img|iso|apk|mp4|mkv|pdf)(?:$|\\?)", href, re.I):
+                                  candidate = href
+                          if candidate and candidate.startswith("https://"):
+                              self.urls.append(candidate)
+                  request = Request(preview_url, headers={"User-Agent": "Mozilla/5.0"})
+                  with urlopen(request, timeout=30) as response:
+                      page = response.read(8 * 1024 * 1024).decode("utf-8", "replace")
+                  parser = MediaParser()
+                  parser.feed(page)
+                  candidates = list(dict.fromkeys(parser.urls))
+                  if len(candidates) != 1:
+                      sys.exit("ERROR: Telegram did not expose exactly one direct media URL in its public web preview. Private posts, document attachments, albums, or protected media may require Telegram account access.")
+                  raw_url = candidates[0]
+                  parsed = urlsplit(raw_url)
+                  print("Telegram post resolved to a direct media URL.")
+              except SystemExit:
+                  raise
+              except Exception as exc:
+                  sys.exit(f"ERROR: could not resolve Telegram post: {exc}")
+
           # Convert PixelDrain single-file shares to the requested CDN endpoint.
           host = (parsed.hostname or "").lower()
           if host in ("pixeldrain.com", "www.pixeldrain.com"):
