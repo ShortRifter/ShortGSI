@@ -56,4 +56,8 @@ Files are downloaded by the GitHub Actions runner, then uploaded to:
 /home/frs/project/shortgsi/<destination_path>/
 ```
 
+Downloads run on the public GitHub-hosted `ubuntu-24.04` runner and use aria2 with up to 16 connections per server when the source supports ranged downloads. More connections do not guarantee higher speed; the source host, CDN, and runner network can still be bottlenecks.
+
+PixelDrain single-file links in the form `pixeldrain.com/u/<file-id>` are automatically converted to `https://cdn.pixeldrain.eu.cc/<file-id>?download` before downloading. This is a third-party CDN endpoint, not an official PixelDrain domain; check important files with a trusted checksum where available.
+
 The upload uses rsync over SSH, which supports resuming interrupted large transfers. SourceForge does not replicate individual files larger than 10 GB to its download mirrors. Multiple extracted files appear as separate entries in the selected folder.
