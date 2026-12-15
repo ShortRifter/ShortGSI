@@ -63,7 +63,7 @@ jobs:
           from urllib.parse import urlsplit
 
           raw_url = os.environ.get("DOWNLOAD_URL", "").strip()
-          if not raw_url or any(ch in raw_url for ch in ("\\n", "\\r", "\\x00")):
+          if not raw_url or any(ch in raw_url for ch in ("\n", "\r", "\x00")):
               sys.exit("ERROR: enter a valid download URL.")
 
           # Add HTTPS when the user omits the scheme. Keep an explicit HTTP/HTTPS.
