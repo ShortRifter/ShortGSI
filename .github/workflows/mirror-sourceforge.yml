@@ -162,8 +162,9 @@ jobs:
             exit 1
           fi
 
+          filename_lower="${filename,,}"
           if [[ "${EXTRACT_ARCHIVE,,}" == "true" ]] && \
-             [[ ! "$filename" =~ \.(zip|gz|xz|tar|tgz|txz)$ ]]; then
+             [[ ! "$filename_lower" =~ \.(zip|gz|xz|tar|tgz|txz)$ ]]; then
             echo "ERROR: extraction is enabled, but the detected/selected filename has no supported archive extension."
             echo "Set an explicit filename with the correct extension, or disable extraction."
             exit 1
