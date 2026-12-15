@@ -16,7 +16,7 @@ The destination path can contain nested folders. The workflow creates the path a
 
 ### Filename and extension
 
-The filename field is the **complete name of the downloaded file**, including its extension. For example, use `firmware.tar.xz`, `system.img.gz`, or `ROM.zip`. Leave it blank to take the filename from the URL. When extraction is enabled, the extension is used to recognize the archive format.
+The filename field is an **optional override**. Normally, leave it blank: the workflow detects the actual filename from the server's `Content-Disposition` response header, including after redirects. If the server does not provide that header, it falls back to the final URL path. Only enter a filename (including its extension, such as `ROM.zip`) when you want to override the server's name. The detected or overridden extension is used for archive extraction.
 
 ### Archive extraction
 
