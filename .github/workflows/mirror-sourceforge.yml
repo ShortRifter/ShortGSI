@@ -83,7 +83,7 @@ jobs:
               if not match:
                   sys.exit("ERROR: PixelDrain links must use the single-file /u/<file-id> format.")
               file_id = match.group(1)
-              raw_url = f"https://cdn.pixeldrain.eu.cc/{file_id}?download"
+              raw_url = f"https://cdn.pixeldrain.eu.cc/{file_id}"
               parsed = urlsplit(raw_url)
               print(f"PixelDrain link converted to CDN URL for file {file_id}.")
 
