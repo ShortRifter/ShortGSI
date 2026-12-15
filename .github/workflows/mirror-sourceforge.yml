@@ -13,9 +13,14 @@ on:
         default: Pixel/Mantainer/ShortRifter
         type: string
       filename:
-        description: Optional output filename (blank uses the URL filename)
+        description: Complete downloaded filename including extension (blank uses the URL filename)
         required: false
         type: string
+      extract_archive:
+        description: Extract ZIP, GZ, XZ, TAR.GZ, or TAR.XZ before uploading
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -30,11 +35,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      DOWNLOAD_URL: ${{ inputs.download_url }}
-      SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
-      SOURCEFORGE_PASSWORD: ${{ secrets.SOURCEFORGE_PASSWORD }}
+      DOWNLOAD_URL: \${{ inputs.download_url }}
+      SOURCEFORGE_USERNAME: \${{ secrets.SOURCEFORGE_USERNAME }}
+      SOURCEFORGE_PASSWORD: \${{ secrets.SOURCEFORGE_PASSWORD }}
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Install transfer tools
         run: |
           sudo apt-get update
@@ -44,8 +52,9 @@ jobs:
         id: download
         shell: bash
         env:
-          DESTINATION_PATH: ${{ inputs.destination_path }}
-          OUTPUT_FILENAME: ${{ inputs.filename }}
+          DESTINATION_PATH: \${{ inputs.destination_path }}
+          OUTPUT_FILENAME: \${{ inputs.filename }}
+          EXTRACT_ARCHIVE: \${{ inputs.extract_archive }}
         run: |
           set -Eeuo pipefail
 
@@ -61,28 +70,27 @@ jobs:
           if parsed.username or parsed.password:
               sys.exit("ERROR: credentials must not be embedded in the URL.")
 
-          # Restrict names to shell/SFTP-safe ASCII characters.
           allowed = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ +.,=+#~@!()-[]")
-
           raw_path = os.environ.get("DESTINATION_PATH", "").strip()
           if any(ch in raw_path for ch in ("\n", "\r", "\x00")):
               sys.exit("ERROR: destination path contains an invalid control character.")
-          raw_path = raw_path.strip("/")
-          parts = raw_path.split("/") if raw_path else []
+          parts = raw_path.strip("/").split("/") if raw_path.strip("/") else []
           for part in parts:
               if (not part or part in (".", "..") or len(part) > 255
                       or not all(ch in allowed for ch in part)
-                      or part.startswith((".", " "))
-                      or part.endswith(" ")):
+                      or part.startswith((".", " ")) or part.endswith(" ")):
                   sys.exit(f"ERROR: invalid destination folder component: {part!r}")
 
           override = os.environ.get("OUTPUT_FILENAME", "").strip()
           filename = override or unquote(parsed.path.rsplit("/", 1)[-1])
           if (not filename or filename in (".", "..") or len(filename) > 255
                   or not all(ch in allowed for ch in filename)
-                  or filename.startswith((".", " "))
-                  or filename.endswith(" ")):
-              sys.exit("ERROR: filename is missing or invalid. Set a valid filename explicitly.")
+                  or filename.startswith((".", " ")) or filename.endswith(" ")):
+              sys.exit("ERROR: filename is missing or invalid. Include the archive extension when extraction is enabled.")
+
+          extract = os.environ.get("EXTRACT_ARCHIVE", "false").lower() == "true"
+          if extract and not filename.lower().endswith((".zip", ".gz", ".xz", ".tar", ".tgz", ".txz")):
+              sys.exit("ERROR: extraction is enabled, but the filename has no supported archive extension.")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"filename={filename}\n")
@@ -90,55 +98,85 @@ jobs:
           PY
 
           filename=""
+          destination_path=""
           while IFS= read -r line; do
             case "$line" in
-              filename=*) filename="${line#filename=}" ;;
+              filename=*) filename="\${line#filename=}" ;;
+              destination_path=*) destination_path="\${line#destination_path=}" ;;
             esac
           done < "$GITHUB_OUTPUT"
 
+          mkdir -p "$RUNNER_TEMP/shortgsi_download"
           echo "Downloading $filename"
           curl --fail --show-error --location \
             --retry 3 --retry-all-errors \
             --connect-timeout 30 --max-time 21600 \
             --proto '=http,https' --proto-redir '=http,https' \
             --max-filesize 10000000000 \
-            --output "$filename" "$DOWNLOAD_URL"
+            --output "$RUNNER_TEMP/shortgsi_download/$filename" "$DOWNLOAD_URL"
 
-          file_size="$(stat -c '%s' -- "$filename")"
+          file_size="$(stat -c '%s' -- "$RUNNER_TEMP/shortgsi_download/$filename")"
           if (( file_size > 10000000000 )); then
             echo "ERROR: SourceForge does not mirror individual files larger than 10 GB."
             exit 1
           fi
-          echo "Downloaded $filename ($file_size bytes)."
 
-      - name: Create destination folders and upload
+          mkdir -p "$RUNNER_TEMP/shortgsi_upload"
+          if [[ "\${EXTRACT_ARCHIVE,,}" == "true" ]]; then
+            echo "Extracting archive..."
+            python3 scripts/extract_archive.py \
+              "$RUNNER_TEMP/shortgsi_download/$filename" \
+              "$RUNNER_TEMP/shortgsi_upload"
+            echo "Archive contents will be uploaded, preserving their folder structure."
+          else
+            cp -- "$RUNNER_TEMP/shortgsi_download/$filename" \
+              "$RUNNER_TEMP/shortgsi_upload/$filename"
+          fi
+
+          python3 - "$RUNNER_TEMP/shortgsi_upload" <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          files = [p for p in root.rglob("*") if p.is_file()]
+          if not files:
+              raise SystemExit("ERROR: there are no files to upload.")
+          total = sum(p.stat().st_size for p in files)
+          if total > 10_000_000_000:
+              raise SystemExit("ERROR: total upload exceeds the 10 GB workflow safety limit.")
+          if any(p.stat().st_size > 10_000_000_000 for p in files):
+              raise SystemExit("ERROR: an individual file exceeds SourceForge's 10 GB mirror limit.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"file_count={len(files)}\n")
+              out.write(f"total_bytes={total}\n")
+          print(f"Ready to upload {len(files)} file(s), {total} bytes.")
+          PY
+
+      - name: Create destination path and upload
         shell: bash
         env:
-          FILE_NAME: ${{ steps.download.outputs.filename }}
-          DESTINATION_PATH: ${{ steps.download.outputs.destination_path }}
+          DESTINATION_PATH: \${{ steps.download.outputs.destination_path }}
         run: |
           set -Eeuo pipefail
 
-          : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
-          : "${SOURCEFORGE_PASSWORD:?Missing SOURCEFORGE_PASSWORD repository secret}"
+          : "\${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
+          : "\${SOURCEFORGE_PASSWORD:?Missing SOURCEFORGE_PASSWORD repository secret}"
 
           remote_dir="/home/frs/project/shortgsi"
           if [[ -n "$DESTINATION_PATH" ]]; then
             remote_dir="$remote_dir/$DESTINATION_PATH"
           fi
 
-          # sshpass reads the password from the environment, not the process
-          # command line. GitHub Actions masks repository secrets in logs.
           export SSHPASS="$SOURCEFORGE_PASSWORD"
 
-          # Verify the server identity against SourceForge's published SHA-256
-          # fingerprints before sending credentials.
+          # Verify the SSH server against SourceForge's published fingerprints.
           ssh-keyscan -T 20 -t ed25519,ecdsa,rsa frs.sourceforge.net \
             > "$RUNNER_TEMP/sourceforge_keyscan" 2>/dev/null
           : > "$RUNNER_TEMP/sourceforge_known_hosts"
 
           while read -r host keytype keydata; do
-            [[ -n "${host:-}" && -n "${keytype:-}" && -n "${keydata:-}" ]] || continue
+            [[ -n "\${host:-}" && -n "\${keytype:-}" && -n "\${keydata:-}" ]] || continue
             printf '%s %s\n' "$keytype" "$keydata" > "$RUNNER_TEMP/sourceforge_hostkey.pub"
             fingerprint="$(ssh-keygen -lf "$RUNNER_TEMP/sourceforge_hostkey.pub" -E sha256 | awk '{print $2}')"
             case "$fingerprint" in
@@ -149,65 +187,34 @@ jobs:
           done < "$RUNNER_TEMP/sourceforge_keyscan"
 
           if [[ ! -s "$RUNNER_TEMP/sourceforge_known_hosts" ]]; then
-            echo "ERROR: frs.sourceforge.net did not present a key matching SourceForge's published fingerprints."
+            echo "ERROR: frs.sourceforge.net did not present a host key matching SourceForge's published fingerprints."
             exit 1
           fi
           chmod 600 "$RUNNER_TEMP/sourceforge_known_hosts"
 
-          ssh_options=(
-            -o BatchMode=no
-            -o StrictHostKeyChecking=yes
-            -o "UserKnownHostsFile=$RUNNER_TEMP/sourceforge_known_hosts"
-            -o PubkeyAuthentication=no
-            -o PreferredAuthentications=keyboard-interactive,password
-            -o KbdInteractiveAuthentication=yes
-            -o PasswordAuthentication=yes
-            -o ServerAliveInterval=30
-            -o ServerAliveCountMax=3
-          )
+          # rsync creates nested folders during transfer. Its remote pre-command
+          # creates the user-selected root path if it does not exist yet.
+          # FRS supports rsync over SSH; password is supplied via sshpass.
+          ssh_transport="sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/sourceforge_known_hosts -o PubkeyAuthentication=no -o PreferredAuthentications=keyboard-interactive,password -o KbdInteractiveAuthentication=yes -o PasswordAuthentication=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3"
 
-          # SFTP '-mkdir' ignores the error when a directory already exists.
-          # Creating every path segment makes nested destinations automatic.
-          python3 <<'PY'
-          import os
-          current = "/home/frs/project/shortgsi"
-          commands = []
-          for part in os.environ.get("DESTINATION_PATH", "").split("/"):
-              if part:
-                  current += "/" + part
-                  commands.append(f'-mkdir "{current}"')
-          commands.append("quit")
-          with open(os.path.join(os.environ["RUNNER_TEMP"], "sourceforge_mkdir.sftp"), "w", encoding="utf-8") as f:
-              f.write("\n".join(commands) + "\n")
-          PY
-
-          sshpass -e sftp -b "$RUNNER_TEMP/sourceforge_mkdir.sftp" \
-            "${ssh_options[@]}" "$SOURCEFORGE_USERNAME@frs.sourceforge.net"
-
-          file_size="$(stat -c '%s' -- "$FILE_NAME")"
-          if (( file_size >= 104857600 )); then
-            echo "Uploading with resumable rsync..."
-            sshpass -e rsync -avP --partial --human-readable \
-              -e "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/sourceforge_known_hosts -o PubkeyAuthentication=no -o PreferredAuthentications=keyboard-interactive,password -o KbdInteractiveAuthentication=yes -o PasswordAuthentication=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3" \
-              -- "$FILE_NAME" "$SOURCEFORGE_USERNAME@frs.sourceforge.net:'$remote_dir/'"
-          else
-            printf 'put "%s" "%s/%s"\nquit\n' "$FILE_NAME" "$remote_dir" "$FILE_NAME" \
-              > "$RUNNER_TEMP/sourceforge_upload.sftp"
-            sshpass -e sftp -b "$RUNNER_TEMP/sourceforge_upload.sftp" \
-              "${ssh_options[@]}" "$SOURCEFORGE_USERNAME@frs.sourceforge.net"
-          fi
+          rsync -avP --partial --human-readable \
+            -e "$ssh_transport" \
+            --rsync-path="mkdir -p '$remote_dir' && rsync" \
+            -- "$RUNNER_TEMP/shortgsi_upload/" \
+            "$SOURCEFORGE_USERNAME@frs.sourceforge.net:'$remote_dir/'"
 
           unset SSHPASS
-          sha256="$(sha256sum -- "$FILE_NAME" | awk '{print $1}')"
-          file_size="$(stat -c '%s' -- "$FILE_NAME")"
-          download_url="$(python3 - "$DESTINATION_PATH" "$FILE_NAME" <<'PY'
+
+          file_count="\${{ steps.download.outputs.file_count }}"
+          total_bytes="\${{ steps.download.outputs.total_bytes }}"
+          dir_url="$(python3 - "$DESTINATION_PATH" <<'PY'
           import sys
           from urllib.parse import quote
-          path, name = sys.argv[1], sys.argv[2]
+          path = sys.argv[1]
           url = "https://sourceforge.net/projects/shortgsi/files/"
           if path:
               url += quote(path, safe="/") + "/"
-          print(url + quote(name, safe="") + "/download")
+          print(url)
           PY
           )"
 
@@ -215,10 +222,15 @@ jobs:
             echo "## SourceForge mirror complete"
             echo
             echo "- **Destination folder:** \`$DESTINATION_PATH\`"
-            echo "- **Filename:** \`$FILE_NAME\`"
-            echo "- **Size:** $file_size bytes"
-            echo "- **SHA-256:** \`$sha256\`"
-            echo "- **Download:** $download_url"
+            echo "- **Files uploaded:** $file_count"
+            echo "- **Total size:** $total_bytes bytes"
+            if [[ "$file_count" == "1" ]]; then
+              uploaded_file="$(find "$RUNNER_TEMP/shortgsi_upload" -type f -printf '%P\n' | head -n 1)"
+              file_url="$dir_url$(python3 -c 'from urllib.parse import quote; import sys; print(quote(sys.argv[1], safe=""))' "$uploaded_file")/download"
+              echo "- **Download:** $file_url"
+            else
+              echo "- **SourceForge folder:** $dir_url"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "Upload complete: $download_url"
+          echo "Upload complete: $dir_url"
