@@ -1,49 +1,57 @@
 # ShortGSI
 
-Mirror any direct HTTP(S) download URL into the [ShortGSI SourceForge File Release System](https://sourceforge.net/projects/shortgsi/files/) using GitHub Actions.
+Mirror direct HTTP(S) download links into the [ShortGSI SourceForge File Release System](https://sourceforge.net/projects/shortgsi/files/) with GitHub Actions.
 
 ## Run a mirror
 
-1. Open the **Actions** tab in this repository.
-2. Select **Mirror download to SourceForge**.
-3. Click **Run workflow**.
-4. Paste the direct download URL.
-5. Enter the SourceForge destination folder path, for example `Pixel/Mantainer/ShortRifter/OneUI9`.
-6. Optionally enter a filename. Leave it blank to use the filename from the URL.
+1. Open the **Actions** tab.
+2. Select **Mirror download to SourceForge** and click **Run workflow**.
+3. Paste the direct download URL.
+4. Enter the destination folder path. For example: `Pixel/Mantainer/ShortRifter/OneUI9`.
+5. Optionally enter the downloaded filename.
+6. Choose whether to extract the archive.
 7. Start the workflow.
 
-The destination path is an input. You can use nested folders; every missing folder is created automatically. An empty path uploads to the SourceForge project root. The default path is `Pixel/Mantainer/ShortRifter`.
+The destination path can contain nested folders. The workflow creates the path automatically. An empty path uploads to the project root. The default is `Pixel/Mantainer/ShortRifter`.
 
-## Configure GitHub Actions secrets
+### Filename and extension
 
-In this repository, open **Settings → Secrets and variables → Actions → New repository secret** and add:
+The filename field is the **complete name of the downloaded file**, including its extension. For example, use `firmware.tar.xz`, `system.img.gz`, or `ROM.zip`. Leave it blank to take the filename from the URL. When extraction is enabled, the extension is used to recognize the archive format.
+
+### Archive extraction
+
+Enable **Extract archive** to unpack the downloaded file before uploading. Supported formats:
+
+- ZIP: `.zip`
+- Gzip: `.gz`
+- XZ: `.xz`
+- TAR + gzip: `.tar.gz` and `.tgz`
+- TAR + XZ: `.tar.xz` and `.txz`
+- Uncompressed TAR: `.tar`
+
+For a plain `.gz` or `.xz` file, the compression suffix is removed from the extracted filename. TAR and ZIP directory structures are preserved. Extracted files are uploaded into the chosen SourceForge folder, not nested under the archive's filename.
+
+Extraction is optional; leave it disabled to mirror the original archive unchanged. The extractor rejects path traversal, symlinks, special TAR entries, unsupported formats, and extracted content above the 10 GB workflow limit.
+
+## Configure repository secrets
+
+Open **Settings → Secrets and variables → Actions → Repository secrets** and add:
 
 | Secret | Value |
 | --- | --- |
 | `SOURCEFORGE_USERNAME` | Your SourceForge login username |
 | `SOURCEFORGE_PASSWORD` | Your SourceForge account password |
 
-The workflow uses password authentication with `sshpass` over SSH/SFTP. The password is stored only as a GitHub Actions secret; do not paste it into workflow inputs or commit it to the repository.
+The workflow uses password authentication over SSH/rsync and never stores credentials in the repository. If SourceForge MFA requires an additional one-time code for shell access, a static password alone may not work for unattended runs.
 
-**MFA note:** If SourceForge multifactor authentication is enabled, SourceForge requires the password plus a current six-digit authentication code for shell services. A static password secret by itself will not satisfy that prompt. See [SourceForge's MFA documentation](https://sourceforge.net/p/forge/documentation/Multifactor%20Authentication/). SSH-key authentication is the recommended alternative for fully unattended automation.
+You must have project-admin or release-technician permission to manage the project's files.
 
-You must have permission to manage ShortGSI's SourceForge release files.
+## Upload details
 
-## What it does
-
-- Downloads the direct URL on the GitHub Actions runner.
-- Validates the folder path and filename.
-- Verifies the SourceForge SSH host key against SourceForge's published fingerprints.
-- Creates each missing destination directory on SourceForge.
-- Uploads via SFTP, using resumable rsync for files of 100 MiB or larger.
-- Prints the destination, file size, SHA-256 checksum, and download link in the Actions run summary.
-
-The file is uploaded to:
+Files are downloaded by the GitHub Actions runner, then uploaded to:
 
 ```
-/home/frs/project/shortgsi/<destination_path>/<filename>
+/home/frs/project/shortgsi/<destination_path>/
 ```
 
-The source URL must be a direct, publicly accessible HTTP(S) link. A webpage that requires clicking a download button is not a direct link.
-
-SourceForge does not replicate individual files larger than 10 GB to its download mirrors, so the workflow rejects files over that limit.
+The upload uses rsync over SSH, which supports resuming interrupted large transfers. SourceForge does not replicate individual files larger than 10 GB to its download mirrors. Multiple extracted files appear as separate entries in the selected folder.
