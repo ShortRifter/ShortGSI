@@ -1,43 +1,49 @@
 # ShortGSI
 
-Mirror direct download URLs into the [ShortGSI SourceForge File Release System](https://sourceforge.net/projects/shortgsi/files/) using GitHub Actions.
+Mirror any direct HTTP(S) download URL into the [ShortGSI SourceForge File Release System](https://sourceforge.net/projects/shortgsi/files/) using GitHub Actions.
 
-## Use it
+## Run a mirror
 
 1. Open the **Actions** tab in this repository.
 2. Select **Mirror download to SourceForge**.
 3. Click **Run workflow**.
-4. Paste the direct HTTP(S) download URL.
-5. Paste the destination folder path. For example: `Pixel/Mantainer/ShortRifter/OneUI9`.
-6. Optionally set the output filename. Leave it blank to use the filename from the URL.
-7. Run the workflow.
+4. Paste the direct download URL.
+5. Enter the SourceForge destination folder path, for example `Pixel/Mantainer/ShortRifter/OneUI9`.
+6. Optionally enter a filename. Leave it blank to use the filename from the URL.
+7. Start the workflow.
 
-The destination path can be nested. The workflow creates every missing folder automatically. An empty path sends the file to the SourceForge project root. The default path is `Pixel/Mantainer/ShortRifter`.
+The destination path is an input. You can use nested folders; every missing folder is created automatically. An empty path uploads to the SourceForge project root. The default path is `Pixel/Mantainer/ShortRifter`.
 
-## One-time setup: GitHub Actions secrets
+## Configure GitHub Actions secrets
 
 In this repository, open **Settings → Secrets and variables → Actions → New repository secret** and add:
 
 | Secret | Value |
 | --- | --- |
-| `SOURCEFORGE_USERNAME` | Your SourceForge account username |
-| `SOURCEFORGE_SSH_PRIVATE_KEY` | A dedicated private SSH key whose public key is registered with your SourceForge account |
+| `SOURCEFORGE_USERNAME` | Your SourceForge login username |
+| `SOURCEFORGE_PASSWORD` | Your SourceForge account password |
 
-Use a dedicated CI key with no passphrase, and never commit the private key to this repository. SourceForge documents SSH key authentication and its FRS SFTP/rsync endpoints in its [SFTP documentation](https://sourceforge.net/p/forge/documentation/SFTP/) and [FRS documentation](https://sourceforge.net/p/forge/documentation/Release%20Files%20for%20Download/).
+The workflow uses password authentication with `sshpass` over SSH/SFTP. The password is stored only as a GitHub Actions secret; do not paste it into workflow inputs or commit it to the repository.
 
-You must have project-admin or release-technician permission to manage ShortGSI release files.
+**MFA note:** If SourceForge multifactor authentication is enabled, SourceForge requires the password plus a current six-digit authentication code for shell services. A static password secret by itself will not satisfy that prompt. See [SourceForge's MFA documentation](https://sourceforge.net/p/forge/documentation/Multifactor%20Authentication/). SSH-key authentication is the recommended alternative for fully unattended automation.
 
-## What the workflow does
+You must have permission to manage ShortGSI's SourceForge release files.
 
-- Downloads the URL on the GitHub Actions runner.
-- Validates the destination path and filename against SourceForge's allowed characters.
-- Connects to `frs.sourceforge.net` using your SourceForge SSH key.
-- Verifies the server against SourceForge's published SSH host fingerprints.
-- Creates missing destination directories.
-- Uploads the file to `/home/frs/project/shortgsi/<destination_path>/`.
-- Uses resumable rsync for files of 100 MiB or larger; smaller files use SFTP.
-- Prints the resulting download link, file size, and SHA-256 in the Actions run summary.
+## What it does
 
-The source must be a direct, publicly accessible HTTP(S) download URL. A webpage that requires clicking a download button is not a direct download link.
+- Downloads the direct URL on the GitHub Actions runner.
+- Validates the folder path and filename.
+- Verifies the SourceForge SSH host key against SourceForge's published fingerprints.
+- Creates each missing destination directory on SourceForge.
+- Uploads via SFTP, using resumable rsync for files of 100 MiB or larger.
+- Prints the destination, file size, SHA-256 checksum, and download link in the Actions run summary.
 
-SourceForge states that individual files larger than 10 GB will not replicate to its download mirrors, so the workflow rejects files over that limit.
+The file is uploaded to:
+
+```
+/home/frs/project/shortgsi/<destination_path>/<filename>
+```
+
+The source URL must be a direct, publicly accessible HTTP(S) link. A webpage that requires clicking a download button is not a direct link.
+
+SourceForge does not replicate individual files larger than 10 GB to its download mirrors, so the workflow rejects files over that limit.
