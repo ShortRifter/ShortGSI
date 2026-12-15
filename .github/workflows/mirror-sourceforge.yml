@@ -234,32 +234,25 @@ jobs:
             --download-result=hide
           )
 
-          # This third-party PixelDrain CDN has inconsistent multi-range responses.
-          # Use one connection for it; keep parallel downloads for other hosts.
-          if [[ "$download_url" == https://cdn.pixeldrain.eu.cc/* ]]; then
-            aria2_options=(
-              --max-connection-per-server=1
-              --split=1
-              --file-allocation=none
-              --continue=true
-              --allow-overwrite=true
-              --auto-file-renaming=false
-              --max-tries=5
-              --retry-wait=3
-              --connect-timeout=30
-              --timeout=60
-              --max-download-result=1
-              --summary-interval=10
-              --console-log-level=notice
-              --download-result=hide
-            )
-          fi
-
+          # PixelDrain's CDN can return an invalid Content-Range response even
+          # with one aria2 connection. Use curl's single sequential GET (no Range).
           echo "Downloading with server-provided filename so its real extension is preserved..."
-          aria2c "${aria2_options[@]}" \
-            --dir="$download_dir" \
-            --content-disposition=true \
-            "$download_url"
+          if [[ "$download_url" == https://cdn.pixeldrain.eu.cc/* ]]; then
+            echo "PixelDrain detected: using a single non-range curl transfer."
+            (
+              cd "$download_dir"
+              curl --fail --location --show-error \
+                --retry 5 --retry-all-errors --retry-delay 3 \
+                --connect-timeout 30 \
+                --remote-name --remote-header-name \
+                "$download_url"
+            )
+          else
+            aria2c "${aria2_options[@]}" \
+              --dir="$download_dir" \
+              --content-disposition=true \
+              "$download_url"
+          fi
 
           # Detect the actual downloaded name first. In extraction mode, keep the
           # archive untouched and apply any filename override to the extracted file.
