@@ -32,7 +32,7 @@ concurrency:
 jobs:
   mirror:
     name: Download and upload to SourceForge
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
       DOWNLOAD_URL: ${{ inputs.download_url }}
