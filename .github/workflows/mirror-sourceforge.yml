@@ -361,7 +361,7 @@ jobs:
           if count == 0:
               fail("archive contains no files.")
           print(f"Extracted {count} file(s), {total[0]} bytes from {kind}.")
-            PY
+          PY
             echo "Archive contents will be uploaded, preserving their folder structure."
           else
             cp -- "$RUNNER_TEMP/shortgsi_download/$filename" \
