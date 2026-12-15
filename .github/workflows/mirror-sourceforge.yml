@@ -58,12 +58,21 @@ jobs:
           # Validate the destination path and an optional filename override.
           python3 <<'PY'
           import os
+          import re
           import sys
           from urllib.parse import urlsplit
 
-          parsed = urlsplit(os.environ.get("DOWNLOAD_URL", "").strip())
-          if parsed.scheme not in ("http", "https") or not parsed.hostname:
-              sys.exit("ERROR: enter a direct HTTP(S) download URL.")
+          raw_url = os.environ.get("DOWNLOAD_URL", "").strip()
+          if not raw_url or any(ch in raw_url for ch in ("\\n", "\\r", "\\x00")):
+              sys.exit("ERROR: enter a valid download URL.")
+
+          # Add HTTPS when the user omits the scheme. Keep an explicit HTTP/HTTPS.
+          # Reject other explicit schemes (for example ftp://) rather than rewriting them.
+          if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", raw_url):
+              raw_url = "https://" + raw_url.lstrip("/")
+          parsed = urlsplit(raw_url)
+          if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+              sys.exit("ERROR: only HTTP and HTTPS download URLs are supported.")
           if parsed.username or parsed.password:
               sys.exit("ERROR: credentials must not be embedded in the URL.")
 
@@ -78,6 +87,9 @@ jobs:
                       or part.startswith((".", " ")) or part.endswith(" ")):
                   sys.exit(f"ERROR: invalid destination folder component: {part!r}")
 
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"download_url={raw_url}\\n")
+
           override = os.environ.get("OUTPUT_FILENAME", "").strip()
           if override:
               if (override in (".", "..") or "/" in override or "\\" in override
@@ -85,6 +97,13 @@ jobs:
                       or override.startswith((".", " ")) or override.endswith(" ")):
                   sys.exit("ERROR: invalid filename override.")
           PY
+
+          download_url=""
+          while IFS= read -r line; do
+            case "$line" in
+              download_url=*) download_url="${line#download_url=}" ;;
+            esac
+          done < "$GITHUB_OUTPUT"
 
           download_dir="$RUNNER_TEMP/shortgsi_download"
           mkdir -p "$download_dir"
@@ -97,7 +116,7 @@ jobs:
               --connect-timeout 30 --max-time 21600 \
               --proto '=http,https' --proto-redir '=http,https' \
               --max-filesize 10000000000 \
-              --output "$download_dir/$filename" "$DOWNLOAD_URL"
+              --output "$download_dir/$filename" "$download_url"
           else
             echo "Detecting filename from the server response..."
             headers="$RUNNER_TEMP/shortgsi_response_headers.txt"
@@ -110,7 +129,7 @@ jobs:
               --dump-header "$headers" \
               --output "$download_dir/payload" \
               --write-out '%{url_effective}' \
-              "$DOWNLOAD_URL" > "$effective_url_file"
+              "$download_url" > "$effective_url_file"
 
             filename="$(python3 - "$headers" "$effective_url_file" <<'PY'
           import os
