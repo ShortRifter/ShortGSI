@@ -295,7 +295,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/shortgsi_upload"
           if [[ "${EXTRACT_ARCHIVE,,}" == "true" ]]; then
             echo "Extracting archive..."
-            python3 - "$RUNNER_TEMP/shortgsi_download/$filename" "$RUNNER_TEMP/shortgsi_upload" <<'PY'
+            python3 - "$RUNNER_TEMP/shortgsi_download/$filename" "$RUNNER_TEMP/shortgsi_upload" "$OUTPUT_FILENAME" <<'PY'
           import gzip
           import lzma
           import stat
@@ -425,6 +425,26 @@ jobs:
 
           if count == 0:
               fail("archive contains no files.")
+
+          requested = sys.argv[3].strip()
+          if requested:
+              extracted = [p for p in root.rglob("*") if p.is_file()]
+              if len(extracted) != 1:
+                  fail("a custom extracted filename can only be applied when the archive contains exactly one file.")
+              requested_path = Path(requested)
+              stem = requested_path.stem if requested_path.suffix else requested
+              if (not stem or stem in (".", "..") or "/" in stem or "\\" in stem
+                      or len(stem) > 255 or not all(c in ALLOWED for c in stem)
+                      or stem.startswith((".", " ")) or stem.endswith(" ")):
+                  fail("invalid custom extracted filename.")
+              original = extracted[0]
+              target = original.with_name(stem + original.suffix)
+              if target != original:
+                  if target.exists():
+                      fail(f"renamed extracted file already exists: {target.name}")
+                  original.rename(target)
+              print(f"Renamed extracted file: {original.name} -> {target.name}")
+
           print(f"Extracted {count} file(s), {total[0]} bytes from {kind}.")
           PY
             echo "Archive contents will be uploaded, preserving their folder structure."
