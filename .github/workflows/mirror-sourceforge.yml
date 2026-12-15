@@ -140,6 +140,27 @@ jobs:
             --download-result=hide
           )
 
+          # This third-party PixelDrain CDN has inconsistent multi-range responses.
+          # Use one connection for it; keep parallel downloads for other hosts.
+          if [[ "$download_url" == https://cdn.pixeldrain.eu.cc/* ]]; then
+            aria2_options=(
+              --max-connection-per-server=1
+              --split=1
+              --file-allocation=none
+              --continue=true
+              --allow-overwrite=true
+              --auto-file-renaming=false
+              --max-tries=5
+              --retry-wait=3
+              --connect-timeout=30
+              --timeout=60
+              --max-download-result=1
+              --summary-interval=10
+              --console-log-level=notice
+              --download-result=hide
+            )
+          fi
+
           if [[ -n "$OUTPUT_FILENAME" ]]; then
             echo "Using requested filename: $OUTPUT_FILENAME"
             aria2c "${aria2_options[@]}" \
@@ -210,136 +231,136 @@ jobs:
           if [[ "${EXTRACT_ARCHIVE,,}" == "true" ]]; then
             echo "Extracting archive..."
             python3 - "$RUNNER_TEMP/shortgsi_download/$filename" "$RUNNER_TEMP/shortgsi_upload" <<'PY'
-            import gzip
-            import lzma
-            import stat
-            import sys
-            import tarfile
-            import zipfile
-            from pathlib import Path, PurePosixPath
+          import gzip
+          import lzma
+          import stat
+          import sys
+          import tarfile
+          import zipfile
+          from pathlib import Path, PurePosixPath
 
-            LIMIT = 10_000_000_000
-            ALLOWED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ +.,=+#~@!()-[]")
+          LIMIT = 10_000_000_000
+          ALLOWED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ +.,=+#~@!()-[]")
 
-            def fail(message):
-                raise SystemExit(f"ERROR: {message}")
+          def fail(message):
+              raise SystemExit(f"ERROR: {message}")
 
-            def safe_path(name):
-                if not name or "\\\\" in name or name.startswith("/"):
-                    fail(f"unsafe archive path: {name!r}")
-                parts = [p for p in name.rstrip("/").split("/") if p not in ("", ".")]
-                if any(p == ".." for p in parts):
-                    fail(f"unsafe archive path: {name!r}")
-                if not parts:
-                    return None
-                for part in parts:
-                    if (len(part) > 255 or not all(c in ALLOWED for c in part)
-                            or part.startswith((".", " ")) or part.endswith(" ")):
-                        fail(f"invalid SourceForge path component: {part!r}")
-                return PurePosixPath(*parts)
+          def safe_path(name):
+              if not name or "\\\\" in name or name.startswith("/"):
+                  fail(f"unsafe archive path: {name!r}")
+              parts = [p for p in name.rstrip("/").split("/") if p not in ("", ".")]
+              if any(p == ".." for p in parts):
+                  fail(f"unsafe archive path: {name!r}")
+              if not parts:
+                  return None
+              for part in parts:
+                  if (len(part) > 255 or not all(c in ALLOWED for c in part)
+                          or part.startswith((".", " ")) or part.endswith(" ")):
+                      fail(f"invalid SourceForge path component: {part!r}")
+              return PurePosixPath(*parts)
 
-            def target_for(root, rel):
-                target = root.joinpath(*rel.parts)
-                if not target.resolve().is_relative_to(root.resolve()):
-                    fail(f"archive path escapes extraction folder: {rel}")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if target.exists():
-                    fail(f"duplicate archive output path: {rel}")
-                return target
+          def target_for(root, rel):
+              target = root.joinpath(*rel.parts)
+              if not target.resolve().is_relative_to(root.resolve()):
+                  fail(f"archive path escapes extraction folder: {rel}")
+              target.parent.mkdir(parents=True, exist_ok=True)
+              if target.exists():
+                  fail(f"duplicate archive output path: {rel}")
+              return target
 
-            def copy_member(stream, target, expected_size, total):
-                written = 0
-                with target.open("xb") as out:
-                    while True:
-                        chunk = stream.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        written += len(chunk)
-                        total[0] += len(chunk)
-                        if total[0] > LIMIT:
-                            fail("extracted data exceeds the 10 GB safety limit.")
-                        out.write(chunk)
-                if expected_size is not None and written != expected_size:
-                    fail(f"truncated archive member: {target.name}")
-                return written
+          def copy_member(stream, target, expected_size, total):
+              written = 0
+              with target.open("xb") as out:
+                  while True:
+                      chunk = stream.read(1024 * 1024)
+                      if not chunk:
+                          break
+                      written += len(chunk)
+                      total[0] += len(chunk)
+                      if total[0] > LIMIT:
+                          fail("extracted data exceeds the 10 GB safety limit.")
+                      out.write(chunk)
+              if expected_size is not None and written != expected_size:
+                  fail(f"truncated archive member: {target.name}")
+              return written
 
-            def extract_zip(source, root, total):
-                count = 0
-                with zipfile.ZipFile(source) as archive:
-                    for info in archive.infolist():
-                        rel = safe_path(info.filename)
-                        if rel is None:
-                            continue
-                        mode = (info.external_attr >> 16) & 0xFFFF
-                        if stat.S_ISLNK(mode):
-                            fail(f"ZIP symlink is not allowed: {info.filename}")
-                        if info.is_dir():
-                            root.joinpath(*rel.parts).mkdir(parents=True, exist_ok=True)
-                            continue
-                        if mode and not (stat.S_ISREG(mode) or stat.S_IFMT(mode) == 0):
-                            fail(f"special ZIP entry is not allowed: {info.filename}")
-                        with archive.open(info, "r") as member:
-                            copy_member(member, target_for(root, rel), info.file_size, total)
-                        count += 1
-                return count
+          def extract_zip(source, root, total):
+              count = 0
+              with zipfile.ZipFile(source) as archive:
+                  for info in archive.infolist():
+                      rel = safe_path(info.filename)
+                      if rel is None:
+                          continue
+                      mode = (info.external_attr >> 16) & 0xFFFF
+                      if stat.S_ISLNK(mode):
+                          fail(f"ZIP symlink is not allowed: {info.filename}")
+                      if info.is_dir():
+                          root.joinpath(*rel.parts).mkdir(parents=True, exist_ok=True)
+                          continue
+                      if mode and not (stat.S_ISREG(mode) or stat.S_IFMT(mode) == 0):
+                          fail(f"special ZIP entry is not allowed: {info.filename}")
+                      with archive.open(info, "r") as member:
+                          copy_member(member, target_for(root, rel), info.file_size, total)
+                      count += 1
+              return count
 
-            def extract_tar(source, root, total):
-                count = 0
-                with tarfile.open(source, "r:*") as archive:
-                    for member in archive:
-                        rel = safe_path(member.name)
-                        if rel is None:
-                            continue
-                        if member.isdir():
-                            root.joinpath(*rel.parts).mkdir(parents=True, exist_ok=True)
-                            continue
-                        if not member.isfile():
-                            fail(f"TAR links and special entries are not allowed: {member.name}")
-                        stream = archive.extractfile(member)
-                        if stream is None:
-                            fail(f"could not read TAR member: {member.name}")
-                        with stream:
-                            copy_member(stream, target_for(root, rel), member.size, total)
-                        count += 1
-                return count
+          def extract_tar(source, root, total):
+              count = 0
+              with tarfile.open(source, "r:*") as archive:
+                  for member in archive:
+                      rel = safe_path(member.name)
+                      if rel is None:
+                          continue
+                      if member.isdir():
+                          root.joinpath(*rel.parts).mkdir(parents=True, exist_ok=True)
+                          continue
+                      if not member.isfile():
+                          fail(f"TAR links and special entries are not allowed: {member.name}")
+                      stream = archive.extractfile(member)
+                      if stream is None:
+                          fail(f"could not read TAR member: {member.name}")
+                      with stream:
+                          copy_member(stream, target_for(root, rel), member.size, total)
+                      count += 1
+              return count
 
-            def extract_single(source, root, total, suffix):
-                output_name = source.name[:-len(suffix)]
-                rel = safe_path(output_name)
-                if rel is None:
-                    fail("invalid compressed filename.")
-                opener = gzip.open if suffix == ".gz" else lzma.open
-                with opener(source, "rb") as stream:
-                    copy_member(stream, target_for(root, rel), None, total)
-                return 1
+          def extract_single(source, root, total, suffix):
+              output_name = source.name[:-len(suffix)]
+              rel = safe_path(output_name)
+              if rel is None:
+                  fail("invalid compressed filename.")
+              opener = gzip.open if suffix == ".gz" else lzma.open
+              with opener(source, "rb") as stream:
+                  copy_member(stream, target_for(root, rel), None, total)
+              return 1
 
-            source = Path(sys.argv[1])
-            root = Path(sys.argv[2])
-            root.mkdir(parents=True, exist_ok=True)
-            name = source.name.lower()
-            total = [0]
+          source = Path(sys.argv[1])
+          root = Path(sys.argv[2])
+          root.mkdir(parents=True, exist_ok=True)
+          name = source.name.lower()
+          total = [0]
 
-            try:
-                if name.endswith(".zip"):
-                    count = extract_zip(source, root, total)
-                    kind = "ZIP"
-                elif name.endswith((".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar")):
-                    count = extract_tar(source, root, total)
-                    kind = "TAR"
-                elif name.endswith(".gz"):
-                    count = extract_single(source, root, total, ".gz")
-                    kind = "GZ"
-                elif name.endswith(".xz"):
-                    count = extract_single(source, root, total, ".xz")
-                    kind = "XZ"
-                else:
-                    fail("unsupported extension. Use .zip, .gz, .xz, .tar.gz, .tar.xz, .tgz, .txz, or .tar.")
-            except (zipfile.BadZipFile, tarfile.TarError, OSError, EOFError, lzma.LZMAError) as exc:
-                fail(f"could not extract archive: {exc}")
+          try:
+              if name.endswith(".zip"):
+                  count = extract_zip(source, root, total)
+                  kind = "ZIP"
+              elif name.endswith((".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar")):
+                  count = extract_tar(source, root, total)
+                  kind = "TAR"
+              elif name.endswith(".gz"):
+                  count = extract_single(source, root, total, ".gz")
+                  kind = "GZ"
+              elif name.endswith(".xz"):
+                  count = extract_single(source, root, total, ".xz")
+                  kind = "XZ"
+              else:
+                  fail("unsupported extension. Use .zip, .gz, .xz, .tar.gz, .tar.xz, .tgz, .txz, or .tar.")
+          except (zipfile.BadZipFile, tarfile.TarError, OSError, EOFError, lzma.LZMAError) as exc:
+              fail(f"could not extract archive: {exc}")
 
-            if count == 0:
-                fail("archive contains no files.")
-            print(f"Extracted {count} file(s), {total[0]} bytes from {kind}.")
+          if count == 0:
+              fail("archive contains no files.")
+          print(f"Extracted {count} file(s), {total[0]} bytes from {kind}.")
             PY
             echo "Archive contents will be uploaded, preserving their folder structure."
           else
