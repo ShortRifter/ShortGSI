@@ -76,6 +76,17 @@ jobs:
           if parsed.username or parsed.password:
               sys.exit("ERROR: credentials must not be embedded in the URL.")
 
+          # Convert PixelDrain single-file shares to the requested CDN endpoint.
+          host = (parsed.hostname or "").lower()
+          if host in ("pixeldrain.com", "www.pixeldrain.com"):
+              match = re.fullmatch(r"/u/([A-Za-z0-9_-]+)/?", parsed.path)
+              if not match:
+                  sys.exit("ERROR: PixelDrain links must use the single-file /u/<file-id> format.")
+              file_id = match.group(1)
+              raw_url = f"https://cdn.pixeldrain.eu.cc/{file_id}?download"
+              parsed = urlsplit(raw_url)
+              print(f"PixelDrain link converted to CDN URL for file {file_id}.")
+
           allowed = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ +.,=+#~@!()-[]")
           raw_path = os.environ.get("DESTINATION_PATH", "").strip()
           if any(ch in raw_path for ch in ("\n", "\r", "\x00")):
@@ -131,7 +142,7 @@ jobs:
 
           if [[ -n "$OUTPUT_FILENAME" ]]; then
             echo "Using requested filename: $OUTPUT_FILENAME"
-            aria2c "\${aria2_options[@]}" \
+            aria2c "${aria2_options[@]}" \
               --dir="$download_dir" \
               --out="$OUTPUT_FILENAME" \
               --content-disposition=false \
@@ -139,7 +150,7 @@ jobs:
             filename="$OUTPUT_FILENAME"
           else
             echo "Downloading with automatic filename detection and up to 16 connections..."
-            aria2c "\${aria2_options[@]}" \
+            aria2c "${aria2_options[@]}" \
               --dir="$download_dir" \
               --content-disposition=true \
               "$download_url"
