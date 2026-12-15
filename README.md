@@ -14,6 +14,8 @@ Mirror direct HTTP(S) download links into the [ShortGSI SourceForge File Release
 
 The destination path can contain nested folders. The workflow creates the path automatically. An empty path uploads to the project root. The default is `Pixel/Mantainer/ShortRifter`.
 
+The URL can be entered with or without a scheme: `example.com/file.zip` is automatically treated as `https://example.com/file.zip`. Explicit `http://` URLs remain HTTP; `https://` URLs remain HTTPS. Other schemes are rejected.
+
 ### Filename and extension
 
 The filename field is an **optional override**. Normally, leave it blank: the workflow detects the actual filename from the server's `Content-Disposition` response header, including after redirects. If the server does not provide that header, it falls back to the final URL path. Only enter a filename (including its extension, such as `ROM.zip`) when you want to override the server's name. The detected or overridden extension is used for archive extraction.
