@@ -13,7 +13,7 @@ on:
         default: Pixel/Mantainer/ShortRifter
         type: string
       filename:
-        description: Optional filename override (blank detects the filename from the server response)
+        description: Optional output filename (for extracted files, system.img defaults to the archive name)
         required: false
         type: string
       extract_archive:
@@ -210,13 +210,14 @@ jobs:
 
           # Detect the actual downloaded name first. If the user supplied a
           # filename, use it as a basename while retaining the source extension.
-          filename="$(python3 - "$download_dir" "$OUTPUT_FILENAME" <<'PY'
+          filename="$(python3 - "$download_dir" "$OUTPUT_FILENAME" "$EXTRACT_ARCHIVE" <<'PY'
           import os
           import sys
           from pathlib import Path
 
           root = Path(sys.argv[1])
           requested = sys.argv[2].strip()
+          extract_archive = sys.argv[3].strip().lower() == "true"
           files = [
               p for p in root.iterdir()
               if p.is_file() and not p.name.endswith(".aria2")
@@ -235,8 +236,8 @@ jobs:
               suffix = downloaded.suffix
 
           allowed = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ +.,=+#~@!()-[]")
-          if requested:
-              # Treat the input as a name, not as the authority for the extension.
+          if requested and not extract_archive:
+              # In non-extraction mode, rename the downloaded file while preserving its extension.
               requested_lower = requested.lower()
               requested_suffix = next((ext for ext in compound if requested_lower.endswith(ext)), None)
               if requested_suffix is None:
@@ -261,6 +262,7 @@ jobs:
                   downloaded.rename(target)
               print(final_name)
           else:
+              # Keep the archive's real server-provided name until extraction is complete.
               if (not original or original in (".", "..") or "/" in original or "\\" in original
                       or len(original) > 255 or not all(ch in allowed for ch in original)
                       or original.startswith((".", " ")) or original.endswith(" ")):
