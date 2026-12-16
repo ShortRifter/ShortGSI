@@ -59,7 +59,7 @@ jobs:
           for attempt in 1 2 3; do
             : > "$keyscan_file"
             : > "$keyscan_error"
-            ssh-keyscan -T 20 -t ed25519,ecdsa,rsa frs.sourceforge.net \
+            ssh-keyscan -p 22 -T 20 -t ed25519,ecdsa,rsa frs.sourceforge.net \
               > "$keyscan_file" 2> "$keyscan_error" || true
             [[ -s "$keyscan_file" ]] && break
             if [[ "$attempt" -lt 3 ]]; then
@@ -546,7 +546,8 @@ jobs:
           : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
           : "${SOURCEFORGE_PASSWORD:?Missing SOURCEFORGE_PASSWORD repository secret}"
 
-          remote_dir="/home/frs/project/shortgsi"
+          remote_root="/home/frs/project/shortgsi/"
+          remote_dir="${remote_root%/}"
           if [[ -n "$DESTINATION_PATH" ]]; then
             remote_dir="$remote_dir/$DESTINATION_PATH"
           fi
@@ -561,7 +562,7 @@ jobs:
           # rsync creates nested folders during transfer. Its remote pre-command
           # creates the user-selected root path if it does not exist yet.
           # FRS supports rsync over SSH; password is supplied via sshpass.
-          ssh_transport="sshpass -e ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/sourceforge_known_hosts -o PubkeyAuthentication=no -o PreferredAuthentications=keyboard-interactive,password -o KbdInteractiveAuthentication=yes -o PasswordAuthentication=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3"
+          ssh_transport="sshpass -e ssh -p 22 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/sourceforge_known_hosts -o PubkeyAuthentication=no -o PreferredAuthentications=keyboard-interactive,password -o KbdInteractiveAuthentication=yes -o PasswordAuthentication=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3"
 
           rsync -avP --partial --human-readable \
             -e "$ssh_transport" \
