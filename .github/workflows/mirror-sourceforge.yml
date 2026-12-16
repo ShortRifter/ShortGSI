@@ -268,19 +268,6 @@ jobs:
           )"
           echo "Final filename: $filename"
           file_size="$(stat -c '%s' -- "$download_dir/$filename")"
-          if (( file_size > 10000000000 )); then
-            echo "ERROR: SourceForge does not mirror individual files larger than 10 GB."
-            exit 1
-          fi
-
-          filename_lower="${filename,,}"
-          if [[ "${EXTRACT_ARCHIVE,,}" == "true" ]] && \
-             [[ ! "$filename_lower" =~ \.(zip|gz|xz|tar|tgz|txz)$ ]]; then
-            echo "ERROR: extraction is enabled, but the detected/selected filename has no supported archive extension."
-            echo "Set an explicit filename with the correct extension, or disable extraction."
-            exit 1
-          fi
-
           {
             echo "filename=$filename"
             echo "destination_path=$DESTINATION_PATH"
@@ -337,8 +324,6 @@ jobs:
                           break
                       written += len(chunk)
                       total[0] += len(chunk)
-                      if total[0] > LIMIT:
-                          fail("extracted data exceeds the 10 GB safety limit.")
                       out.write(chunk)
               if expected_size is not None and written != expected_size:
                   fail(f"truncated archive member: {target.name}")
@@ -473,10 +458,6 @@ jobs:
           if not files:
               raise SystemExit("ERROR: there are no files to upload.")
           total = sum(p.stat().st_size for p in files)
-          if total > 10_000_000_000:
-              raise SystemExit("ERROR: total upload exceeds the 10 GB workflow safety limit.")
-          if any(p.stat().st_size > 10_000_000_000 for p in files):
-              raise SystemExit("ERROR: an individual file exceeds SourceForge's 10 GB mirror limit.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"file_count={len(files)}\n")
               out.write(f"total_bytes={total}\n")
