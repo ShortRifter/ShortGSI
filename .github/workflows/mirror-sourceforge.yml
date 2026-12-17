@@ -570,7 +570,7 @@ jobs:
           if notes_content.strip():
               from pathlib import Path
               notes_path = Path(upload_dir) / "NOTES.md"
-              notes_path.write_text(notes_content.rstrip() + "\\n", encoding="utf-8")
+              notes_path.write_text(notes_content.rstrip() + "\n", encoding="utf-8")
               print(f"Created {notes_path.name} beside the uploaded files.")
 
           api = HfApi(token=token)
@@ -595,7 +595,7 @@ jobs:
           PY
 
           file_count="$(find "$UPLOAD_DIR" -type f | wc -l | tr -d ' ')"
-          total_bytes="$(find "$UPLOAD_DIR" -type f -printf '%s\\n' | awk '{ total += $1 } END { print total + 0 }')"
+          total_bytes="$(find "$UPLOAD_DIR" -type f -printf '%s\n' | awk '{ total += $1 } END { print total + 0 }')"
           repo_url="https://huggingface.co/datasets/$HF_REPO_ID/tree/main"
           if [[ -n "$DESTINATION_PATH" ]]; then
             encoded_path="$(python3 -c 'from urllib.parse import quote; import sys; print(quote(sys.argv[1], safe="/"))' "$DESTINATION_PATH")"
