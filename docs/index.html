@@ -14,33 +14,12 @@
 </head>
 <body>
   <header class="toolbar">
-    <button id="sidebar-toggle" class="tool-button" type="button" aria-label="Toggle folder tree" title="Toggle folder tree">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
-    </button>
-    <button id="search-toggle" class="tool-button" type="button" aria-label="Search" title="Search">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg>
-    </button>
-    <input id="search" class="search-field" type="search" placeholder="Search this folder" aria-label="Search this folder" hidden>
+    <input id="search" class="search-field" type="search" placeholder="Search this folder" aria-label="Search this folder">
     <nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumbs"></nav>
-    <div class="toolbar-spacer"></div>
-    <div class="view-switch" role="group" aria-label="View mode">
-      <button type="button" class="view-button active" data-mode="details" title="Details" aria-label="Details view">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="2.5" cy="6" r=".7"/><circle cx="2.5" cy="12" r=".7"/><circle cx="2.5" cy="18" r=".7"/></svg>
-      </button>
-      <button type="button" class="view-button" data-mode="grid" title="Grid" aria-label="Grid view">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
-      </button>
-      <button type="button" class="view-button" data-mode="icons" title="Icons" aria-label="Icons view">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19"/><path d="M8 16h8M8 18.5h8"/></svg>
-      </button>
-    </div>
-    <button id="refresh" class="tool-button" type="button" aria-label="Refresh" title="Refresh">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 11.9-3"/></svg>
-    </button>
   </header>
 
-  <div class="workspace" id="workspace">
-    <aside class="sidebar" id="sidebar" aria-label="Folder tree">
+  <div class="workspace">
+    <aside class="sidebar" aria-label="Folder tree">
       <div id="tree" class="tree">
         <div class="tree-loading">Loading folders…</div>
       </div>
@@ -58,9 +37,6 @@
       <div class="list-footer">
         <span id="entry-count">Loading…</span>
         <span id="status-text">Connecting</span>
-      </div>
-      <div id="pagination" class="pagination" hidden>
-        <button id="load-more" type="button">Load more</button>
       </div>
     </main>
   </div>
