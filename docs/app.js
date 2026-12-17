@@ -10,32 +10,22 @@
   const state = {
     path: "",
     entries: [],
-    next: null,
     requestId: 0,
-    loadingMore: false,
     sort: "name",
     direction: 1,
-    mode: "details",
     expanded: new Set([""]),
+    noteCache: new Map(),
     treeRoot: {name:"ShortGSI", path:"", children:[], loaded:false}
   };
 
   const el = {
-    workspace: document.getElementById("workspace"),
-    sidebar: document.getElementById("sidebar"),
     tree: document.getElementById("tree"),
     breadcrumbs: document.getElementById("breadcrumbs"),
     currentLocation: document.getElementById("current-location"),
     search: document.getElementById("search"),
-    searchToggle: document.getElementById("search-toggle"),
-    sidebarToggle: document.getElementById("sidebar-toggle"),
-    refresh: document.getElementById("refresh"),
     count: document.getElementById("entry-count"),
     status: document.getElementById("status-text"),
     list: document.getElementById("file-list"),
-    main: document.querySelector(".main-panel"),
-    pagination: document.getElementById("pagination"),
-    loadMore: document.getElementById("load-more"),
     tableHead: document.getElementById("table-head")
   };
 
@@ -47,18 +37,22 @@
     return HF_ROOT + "/resolve/" + REVISION + "/" + encodePath(path) + "?download=true";
   }
 
+  function rawUrl(path) {
+    return HF_ROOT + "/resolve/" + REVISION + "/" + encodePath(path);
+  }
+
   function entryName(entry) {
     const value = entry.path || entry.name || "";
     return value.split("/").filter(Boolean).pop() || value;
   }
 
-  function isFolder(entry) {
-    return ["directory", "folder", "dir", "tree"].includes(String(entry.type || "").toLowerCase());
+  function entryPath(entry) {
+    const name = entryName(entry);
+    return entry.path || (state.path ? state.path + "/" + name : name);
   }
 
-  function extension(name) {
-    const dot = name.lastIndexOf(".");
-    return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+  function isFolder(entry) {
+    return ["directory", "folder", "dir", "tree"].includes(String(entry.type || "").toLowerCase());
   }
 
   function formatSize(value) {
@@ -101,6 +95,20 @@
     return {entries:data, next:nextPageFromLink(response.headers.get("Link"))};
   }
 
+  async function getAllEntries(url) {
+    const entries = [];
+    let next = url;
+    let pageCount = 0;
+    while (next) {
+      const result = await getPage(next);
+      entries.push(...result.entries);
+      next = result.next;
+      pageCount += 1;
+      if (pageCount > 100) throw new Error("This directory has too many pages to display.");
+    }
+    return entries;
+  }
+
   function folderUrl(path) {
     const suffix = encodePath(path);
     return API_ROOT + (suffix ? "/" + suffix : "") + "?recursive=false&expand=false&limit=1000";
@@ -133,8 +141,8 @@
   async function ensureTreeChildren(node) {
     if (node.loaded) return;
     try {
-      const result = await getPage(folderUrl(node.path));
-      node.children = result.entries.filter(isFolder).map(entry => {
+      const entries = await getAllEntries(folderUrl(node.path));
+      node.children = entries.filter(isFolder).map(entry => {
         const name = entryName(entry);
         const path = entry.path || (node.path ? node.path + "/" + name : name);
         return treeNodeForPath(path, name);
@@ -255,6 +263,158 @@
     el.list.append(box);
   }
 
+  function fullPathForEntry(entry) {
+    const name = entryName(entry);
+    return entry.path || (state.path ? state.path + "/" + name : name);
+  }
+
+  function pairedNotes() {
+    const pathSet = new Set(state.entries.filter(entry => !isFolder(entry)).map(fullPathForEntry));
+    const byFile = new Map();
+    const hiddenNotes = new Set();
+
+    state.entries.forEach(entry => {
+      if (isFolder(entry)) return;
+      const name = entryName(entry);
+      if (name.toLowerCase().endsWith(".md")) return;
+      const dot = name.lastIndexOf(".");
+      const base = dot > 0 ? name.slice(0, dot) : name;
+      const parent = fullPathForEntry(entry).split("/").slice(0, -1).join("/");
+      const notePath = (parent ? parent + "/" : "") + base + ".md";
+      if (pathSet.has(notePath)) {
+        byFile.set(fullPathForEntry(entry), notePath);
+        hiddenNotes.add(notePath);
+      }
+    });
+    return {byFile:byFile, hiddenNotes:hiddenNotes};
+  }
+
+  async function fetchNote(path) {
+    if (!state.noteCache.has(path)) {
+      const request = fetch(rawUrl(path), {cache:"no-store"})
+        .then(response => {
+          if (!response.ok) throw new Error("Could not read note.");
+          return response.text();
+        });
+      state.noteCache.set(path, request);
+    }
+    return state.noteCache.get(path);
+  }
+
+  function appendInline(parent, text) {
+    const pattern = /(\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*\*(.+?)\*\*|__(.+?)__|\x60([^\x60]+)\x60|\*(.+?)\*|_(.+?)_)/g;
+    let last = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
+      let node;
+      if (match[2] !== undefined) {
+        node = document.createElement("a");
+        node.textContent = match[2];
+        node.href = match[3];
+        node.target = "_blank";
+        node.rel = "noopener noreferrer";
+      } else if (match[4] !== undefined || match[5] !== undefined) {
+        node = document.createElement("strong");
+        node.textContent = match[4] || match[5];
+      } else if (match[6] !== undefined) {
+        node = document.createElement("code");
+        node.textContent = match[6];
+      } else {
+        node = document.createElement("em");
+        node.textContent = match[7] || match[8];
+      }
+      parent.append(node);
+      last = pattern.lastIndex;
+    }
+    if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+  }
+
+  function renderMarkdown(container, source) {
+    container.replaceChildren();
+    const lines = String(source || "").replace(/\r/g, "").split("\n");
+    let paragraph = [];
+    let list = null;
+    let listKind = "";
+
+    function flushParagraph() {
+      if (!paragraph.length) return;
+      const p = document.createElement("p");
+      appendInline(p, paragraph.join(" "));
+      container.append(p);
+      paragraph = [];
+    }
+    function flushList() {
+      if (list) container.append(list);
+      list = null;
+      listKind = "";
+    }
+
+    lines.forEach(line => {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        flushParagraph();
+        flushList();
+        return;
+      }
+
+      const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (heading) {
+        flushParagraph();
+        flushList();
+        const h = document.createElement("h" + Math.min(4, heading[1].length));
+        appendInline(h, heading[2]);
+        container.append(h);
+        return;
+      }
+
+      const unordered = trimmed.match(/^[-*+]\s+(.+)$/);
+      const ordered = trimmed.match(/^\d+[.)]\s+(.+)$/);
+      if (unordered || ordered) {
+        flushParagraph();
+        const kind = unordered ? "ul" : "ol";
+        if (!list || listKind !== kind) {
+          flushList();
+          list = document.createElement(kind);
+          listKind = kind;
+        }
+        const li = document.createElement("li");
+        appendInline(li, (unordered || ordered)[1]);
+        list.append(li);
+        return;
+      }
+
+      if (trimmed.startsWith(">")) {
+        flushParagraph();
+        flushList();
+        const quote = document.createElement("blockquote");
+        appendInline(quote, trimmed.replace(/^>\s?/, ""));
+        container.append(quote);
+        return;
+      }
+
+      flushList();
+      paragraph.push(trimmed);
+    });
+
+    flushParagraph();
+    flushList();
+  }
+
+  function addFileInfo(row, notePath) {
+    const info = document.createElement("div");
+    info.className = "file-info";
+    info.hidden = true;
+    row.append(info);
+    fetchNote(notePath).then(markdown => {
+      if (!row.isConnected) return;
+      renderMarkdown(info, markdown);
+      info.hidden = !info.childNodes.length;
+    }).catch(() => {
+      info.remove();
+    });
+  }
+
   function sortEntries(entries) {
     return entries.slice().sort((a,b) => {
       const dirA = isFolder(a), dirB = isFolder(b);
@@ -267,10 +427,10 @@
     });
   }
 
-  function makeRow(entry, parentRow) {
+  function makeRow(entry, parentRow, notesForListing) {
     const folder = parentRow || isFolder(entry);
     const name = parentRow ? "Parent Directory" : entryName(entry);
-    const path = parentRow ? state.path.split("/").slice(0,-1).join("/") : (entry.path || (state.path ? state.path + "/" + name : name));
+    const path = parentRow ? state.path.split("/").slice(0,-1).join("/") : fullPathForEntry(entry);
     const row = document.createElement("div");
     row.className = "file-row";
     const nameCell = document.createElement("div");
@@ -299,6 +459,9 @@
     size.className = "entry-size";
     size.textContent = parentRow || folder ? "—" : formatSize(entry.size);
     row.append(nameCell, date, size);
+
+    const notePath = !parentRow && !folder ? notesForListing.byFile.get(path) : null;
+    if (notePath) addFileInfo(row, notePath);
     return row;
   }
 
@@ -311,24 +474,25 @@
 
   function renderEntries() {
     const query = el.search.value.trim().toLocaleLowerCase();
-    const visible = sortEntries(state.entries.filter(entry => entryName(entry).toLocaleLowerCase().includes(query)));
+    const notesForListing = pairedNotes();
+    const visible = sortEntries(state.entries.filter(entry => {
+      if (notesForListing.hiddenNotes.has(fullPathForEntry(entry))) return false;
+      return entryName(entry).toLocaleLowerCase().includes(query);
+    }));
     el.list.replaceChildren();
 
-    if (state.path) {
-      const parent = makeRow({}, true);
-      el.list.append(parent);
-    }
+    if (state.path) el.list.append(makeRow({}, true, notesForListing));
     if (!visible.length) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
       empty.textContent = query ? "No matching files or folders." : "This directory is empty.";
       el.list.append(empty);
     } else {
-      visible.forEach(entry => el.list.append(makeRow(entry, false)));
+      visible.forEach(entry => el.list.append(makeRow(entry, false, notesForListing)));
     }
 
-    const folders = state.entries.filter(isFolder).length;
-    const files = state.entries.length - folders;
+    const folders = visible.filter(isFolder).length;
+    const files = visible.length - folders;
     el.count.textContent = folders + " directories, " + files + " files";
     updateSortMarks();
   }
@@ -337,13 +501,12 @@
     const requestId = ++state.requestId;
     state.path = path || "";
     state.entries = [];
-    state.next = null;
     el.search.value = "";
     renderBreadcrumbs();
-    el.pagination.hidden = true;
     el.count.textContent = "Loading…";
     el.status.textContent = "Loading";
     renderMessage("Loading directory…", "");
+
     if (pushHistory) {
       const url = state.path ? "?path=" + encodeURIComponent(state.path) : location.pathname;
       history.pushState({path:state.path}, "", url);
@@ -351,12 +514,10 @@
 
     const treePromise = ensureTreePath(state.path);
     try {
-      const result = await getPage(folderUrl(state.path));
+      const entries = await getAllEntries(folderUrl(state.path));
       if (requestId !== state.requestId) return;
-      state.entries = result.entries;
-      state.next = result.next;
+      state.entries = entries;
       renderEntries();
-      el.pagination.hidden = !state.next;
       el.status.textContent = "Ready";
       await treePromise;
     } catch (error) {
@@ -368,61 +529,16 @@
     }
   }
 
-  async function loadMore() {
-    if (!state.next || state.loadingMore) return;
-    state.loadingMore = true;
-    el.loadMore.disabled = true;
-    el.loadMore.textContent = "Loading…";
-    try {
-      const result = await getPage(state.next);
-      state.entries.push(...result.entries);
-      state.next = result.next;
-      renderEntries();
-      el.pagination.hidden = !state.next;
-    } catch (error) {
-      el.status.textContent = error.message || "Could not load more entries";
-    } finally {
-      state.loadingMore = false;
-      el.loadMore.disabled = false;
-      el.loadMore.textContent = "Load more";
-    }
-  }
-
   function navigate(path) {
     loadFolder(path, true);
   }
 
-  el.searchToggle.addEventListener("click", () => {
-    el.search.hidden = !el.search.hidden;
-    if (!el.search.hidden) {
-      el.search.focus();
-      el.search.select();
-    } else {
-      el.search.value = "";
-      renderEntries();
-    }
-  });
   el.search.addEventListener("input", renderEntries);
-  el.sidebarToggle.addEventListener("click", () => {
-    el.workspace.classList.toggle("sidebar-hidden");
-  });
-  el.refresh.addEventListener("click", () => {
-    state.treeRoot.loaded = false;
-    loadFolder(state.path, false);
-  });
-  el.loadMore.addEventListener("click", loadMore);
   el.tableHead.querySelectorAll("[data-sort]").forEach(button => {
     button.addEventListener("click", () => {
       if (state.sort === button.dataset.sort) state.direction *= -1;
       else { state.sort = button.dataset.sort; state.direction = 1; }
       renderEntries();
-    });
-  });
-  document.querySelectorAll("[data-mode]").forEach(button => {
-    button.addEventListener("click", () => {
-      state.mode = button.dataset.mode;
-      el.main.dataset.mode = state.mode;
-      document.querySelectorAll("[data-mode]").forEach(item => item.classList.toggle("active", item === button));
     });
   });
   window.addEventListener("popstate", event => {
