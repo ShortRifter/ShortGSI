@@ -243,3 +243,19 @@ button { color: inherit; }
   .table-head, .file-row { grid-template-columns: minmax(100px, 1fr) 65px; }
   .search-field { width: 105px; }
 }
+
+
+.file-row.has-notes .entry-name { cursor: pointer; }
+.file-info { cursor: default; }
+.file-download {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 4px 10px;
+  border: 1px solid #c8dce5;
+  border-radius: 2px;
+  background: #f4fafc;
+  color: #267fa7 !important;
+  font-size: 12px;
+  text-decoration: none;
+}
+.file-download:hover { background: #eaf5f9; text-decoration: none !important; }
