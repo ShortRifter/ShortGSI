@@ -272,8 +272,10 @@
   }
 
   function pairedNotes() {
-    // All entries in this response belong to the same directory. Pair solely by
-    // basename: "system.img" uses "system.md", not "system.img.md".
+    // Pair by basename in the current directory:
+    // "system.img" uses "system.md", never "system.img.md".
+    // Keep references to the actual API entries so path formatting cannot
+    // prevent a matched .md file from being hidden.
     const notesByBasename = new Map();
     const byFile = new Map();
     const hiddenNotes = new Set();
@@ -281,22 +283,22 @@
     state.entries.forEach(entry => {
       if (isFolder(entry)) return;
       const name = entryName(entry);
-      if (name.toLowerCase().endsWith(".md")) {
-        const basename = name.slice(0, -3).toLocaleLowerCase();
-        notesByBasename.set(basename, fullPathForEntry(entry));
-      }
+      if (!name.toLowerCase().endsWith(".md")) return;
+      const basename = name.slice(0, -3).toLocaleLowerCase();
+      notesByBasename.set(basename, entry);
     });
 
     state.entries.forEach(entry => {
       if (isFolder(entry)) return;
       const name = entryName(entry);
       if (name.toLowerCase().endsWith(".md")) return;
+
       const dot = name.lastIndexOf(".");
       const basename = (dot > 0 ? name.slice(0, dot) : name).toLocaleLowerCase();
-      const notePath = notesByBasename.get(basename);
-      if (notePath) {
-        byFile.set(fullPathForEntry(entry), notePath);
-        hiddenNotes.add(notePath);
+      const noteEntry = notesByBasename.get(basename);
+      if (noteEntry) {
+        byFile.set(entry, fullPathForEntry(noteEntry));
+        hiddenNotes.add(noteEntry);
       }
     });
 
@@ -492,7 +494,7 @@
         navigate(path);
       });
     } else {
-      const notePath = notesForListing.byFile.get(path);
+      const notePath = notesForListing.byFile.get(entry);
       if (notePath) {
         row.classList.add("has-notes");
         link.title = "Show notes and download " + name;
@@ -533,7 +535,7 @@
     const query = el.search.value.trim().toLocaleLowerCase();
     const notesForListing = pairedNotes();
     const visible = sortEntries(state.entries.filter(entry => {
-      if (notesForListing.hiddenNotes.has(fullPathForEntry(entry))) return false;
+      if (notesForListing.hiddenNotes.has(entry)) return false;
       return entryName(entry).toLocaleLowerCase().includes(query);
     }));
     el.list.replaceChildren();
