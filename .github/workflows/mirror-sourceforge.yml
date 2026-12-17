@@ -571,15 +571,27 @@ jobs:
           if notes_content.strip():
               from pathlib import Path
               uploaded_files = [path for path in Path(upload_dir).rglob("*") if path.is_file()]
-              if len(uploaded_files) == 1:
-                  # Keep notes beside their specific file, so other uploads in this
-                  # folder do not replace them.
-                  notes_path = uploaded_files[0].with_name(uploaded_files[0].name + ".md")
-              else:
-                  source_name = os.environ.get("SOURCE_FILENAME", "upload")
-                  notes_path = Path(upload_dir) / f"{source_name}.NOTES.md"
-              notes_path.write_text(notes_content.rstrip() + "\n", encoding="utf-8")
-              print(f"Created per-upload notes file: {notes_path.name}")
+              uploaded_paths = {path.resolve() for path in uploaded_files}
+              note_paths = set()
+
+              # Create one sidecar for each uploaded file, using only its basename:
+              # system.img -> system.md. For archive uploads, each extracted file
+              # gets its own matching note in the same directory.
+              for uploaded_file in uploaded_files:
+                  if uploaded_file.suffix.lower() == ".md":
+                      continue
+                  notes_path = uploaded_file.with_name(uploaded_file.stem + ".md")
+                  if notes_path.resolve() in uploaded_paths and notes_path != uploaded_file:
+                      raise SystemExit(
+                          f"ERROR: cannot create notes for {uploaded_file.name}; "
+                          f"{notes_path.name} already exists as an uploaded file."
+                      )
+                  note_paths.add(notes_path)
+
+              note_text = notes_content.rstrip() + "\n"
+              for notes_path in sorted(note_paths):
+                  notes_path.write_text(note_text, encoding="utf-8")
+                  print(f"Created file notes: {notes_path.relative_to(Path(upload_dir))}")
 
           api = HfApi(token=token)
           api.create_repo(
