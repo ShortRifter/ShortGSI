@@ -21,7 +21,7 @@ on:
         required: true
         type: string
       destination_path:
-        description: SourceForge folder path (created if missing; blank means project root)
+        description: Folder path in the selected destination (created if missing; blank means repository root)
         required: false
         default: Pixel/Mantainer/ShortRifter
         type: string
@@ -39,12 +39,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: sourceforge-mirror
+  group: shortgsi-mirror
   cancel-in-progress: false
 
 jobs:
   mirror:
-    name: Download and upload to SourceForge
+    name: Download and upload to selected host
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
