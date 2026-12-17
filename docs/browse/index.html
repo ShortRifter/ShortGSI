@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#172638">
+  <meta name="description" content="Browse and download files from the ShortGSI dataset.">
+  <title>Browse files — ShortGSI</title>
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="../" aria-label="ShortGSI home">
+      <span class="brand-mark">S</span>
+      <span class="brand-copy">ShortGSI<span class="brand-caption">DATASET EXPLORER</span></span>
+    </a>
+    <a class="top-link" href="https://huggingface.co/datasets/ItsErstic/ShortGSI" target="_blank" rel="noopener noreferrer">Open dataset ↗</a>
+  </header>
+
+  <main class="page">
+    <section class="page-heading">
+      <div>
+        <p class="eyebrow">PUBLIC FILE INDEX</p>
+        <h1>Dataset browser</h1>
+        <p class="lead">Browse the ShortGSI collection and download files directly.</p>
+      </div>
+      <div class="hosting-badge"><span class="hosting-dot"></span> Files hosted by Hugging Face</div>
+    </section>
+
+    <section class="browser" aria-label="Dataset file browser">
+      <div class="browser-header">
+        <nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumbs"></nav>
+        <div id="current-path" class="current-path">/</div>
+      </div>
+      <div class="toolbar">
+        <label class="search-wrap">
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input id="search" type="search" placeholder="Filter this folder…" autocomplete="off" aria-label="Filter current folder">
+        </label>
+        <label class="sort-wrap">
+          <span class="sr-only">Sort entries</span>
+          <select id="sort">
+            <option value="name-asc">Name A–Z</option>
+            <option value="name-desc">Name Z–A</option>
+            <option value="size-desc">Largest first</option>
+            <option value="date-desc">Newest first</option>
+          </select>
+        </label>
+        <button id="refresh" class="icon-button" type="button" title="Refresh folder" aria-label="Refresh folder">↻</button>
+      </div>
+
+      <div class="list-summary">
+        <span id="entry-count">Loading dataset…</span>
+        <span id="folder-size"></span>
+      </div>
+      <div class="table-head" aria-hidden="true">
+        <span>Name</span><span>Size</span><span>Modified</span><span>Type</span><span></span>
+      </div>
+      <div id="file-list" class="file-list" aria-live="polite">
+        <div class="state-message"><span class="spinner"></span><strong>Connecting to ShortGSI</strong>Loading the latest dataset listing…</div>
+      </div>
+      <div id="pagination" class="pagination" hidden><button id="load-more" type="button">Load more entries</button></div>
+
+      <footer class="browser-footer">
+        <span class="connection-state"><i id="status-dot"></i><span id="status-text">Connecting…</span></span>
+        <span>ShortGSI · <a href="https://huggingface.co/datasets/ItsErstic/ShortGSI" target="_blank" rel="noopener noreferrer">Dataset repository</a></span>
+      </footer>
+    </section>
+    <p class="page-note">This page is an index only. Files are stored and served by Hugging Face.</p>
+  </main>
+</body>
+</html>
