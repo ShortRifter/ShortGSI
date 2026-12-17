@@ -415,11 +415,10 @@
     flushList();
   }
 
-  function addFileInfo(row, notePath, filePath) {
+  function addFileInfo(notePath, filePath) {
     const info = document.createElement("div");
     info.className = "file-info";
     info.hidden = true;
-    row.append(info);
     let loaded = false;
     let loading = false;
 
@@ -432,11 +431,11 @@
       info.append(content);
       try {
         const markdown = await fetchNote(notePath);
-        if (!row.isConnected) return;
+        if (!info.isConnected) return;
         renderMarkdown(content, markdown);
         if (!markdown.trim()) content.textContent = "No notes provided.";
       } catch (error) {
-        if (!row.isConnected) return;
+        if (!info.isConnected) return;
         content.textContent = "Could not load this file's notes.";
       }
       const download = document.createElement("a");
@@ -449,9 +448,10 @@
     }
 
     return {
+      element: info,
       toggle() {
         info.hidden = !info.hidden;
-        const link = row.querySelector(".entry-name");
+        const link = info.parentElement && info.parentElement.querySelector(".entry-name");
         if (link) link.setAttribute("aria-expanded", String(!info.hidden));
         if (!info.hidden) load();
       }
@@ -484,6 +484,8 @@
     link.className = "entry-name";
     link.textContent = name;
     link.href = folder ? (path ? "?path=" + encodeURIComponent(path) : location.pathname) : fileUrl(path);
+    let infoController = null;
+
     if (folder) {
       link.addEventListener("click", event => {
         event.preventDefault();
@@ -495,7 +497,7 @@
         row.classList.add("has-notes");
         link.title = "Show notes and download " + name;
         link.setAttribute("aria-expanded", "false");
-        const infoController = addFileInfo(row, notePath, path);
+        infoController = addFileInfo(notePath, path);
         link.addEventListener("click", event => {
           event.preventDefault();
           infoController.toggle();
@@ -513,7 +515,10 @@
     const size = document.createElement("span");
     size.className = "entry-size";
     size.textContent = parentRow || folder ? "—" : formatSize(entry.size);
+
+    // Keep the three listing columns first; the expanded notes span the row beneath them.
     row.append(nameCell, date, size);
+    if (infoController) row.append(infoController.element);
     return row;
   }
 
