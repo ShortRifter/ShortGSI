@@ -3,72 +3,66 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#172638">
-  <meta name="description" content="Browse and download files from the ShortGSI dataset.">
-  <title>ShortGSI — File Browser</title>
-  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="ShortGSI file index.">
+  <title>ShortGSI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Ubuntu:wght@300;400;500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./style.css">
   <script src="./app.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="./" aria-label="ShortGSI home">
-      <span class="brand-mark">S</span>
-      <span class="brand-copy">ShortGSI<span class="brand-caption">DATASET EXPLORER</span></span>
-    </a>
-    <a class="top-link" href="https://huggingface.co/datasets/ItsErstic/ShortGSI" target="_blank" rel="noopener noreferrer">Open dataset ↗</a>
+  <header class="toolbar">
+    <button id="sidebar-toggle" class="tool-button" type="button" aria-label="Toggle folder tree" title="Toggle folder tree">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+    </button>
+    <button id="search-toggle" class="tool-button" type="button" aria-label="Search" title="Search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg>
+    </button>
+    <input id="search" class="search-field" type="search" placeholder="Search this folder" aria-label="Search this folder" hidden>
+    <nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumbs"></nav>
+    <div class="toolbar-spacer"></div>
+    <div class="view-switch" role="group" aria-label="View mode">
+      <button type="button" class="view-button active" data-mode="details" title="Details" aria-label="Details view">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="2.5" cy="6" r=".7"/><circle cx="2.5" cy="12" r=".7"/><circle cx="2.5" cy="18" r=".7"/></svg>
+      </button>
+      <button type="button" class="view-button" data-mode="grid" title="Grid" aria-label="Grid view">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+      </button>
+      <button type="button" class="view-button" data-mode="icons" title="Icons" aria-label="Icons view">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19"/><path d="M8 16h8M8 18.5h8"/></svg>
+      </button>
+    </div>
+    <button id="refresh" class="tool-button" type="button" aria-label="Refresh" title="Refresh">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 11.9-3"/></svg>
+    </button>
   </header>
 
-  <main class="page">
-    <section class="page-heading">
-      <div>
-        <p class="eyebrow">PUBLIC FILE INDEX</p>
-        <h1>Dataset browser</h1>
-        <p class="lead">Browse the ShortGSI collection and download files directly.</p>
+  <div class="workspace" id="workspace">
+    <aside class="sidebar" id="sidebar" aria-label="Folder tree">
+      <div id="tree" class="tree">
+        <div class="tree-loading">Loading folders…</div>
       </div>
-      <div class="hosting-badge"><span class="hosting-dot"></span> Files hosted by Hugging Face</div>
-    </section>
-
-    <section class="browser" aria-label="Dataset file browser">
-      <div class="browser-header">
-        <nav id="breadcrumbs" class="breadcrumbs" aria-label="Breadcrumbs"></nav>
-        <div id="current-path" class="current-path">/</div>
-      </div>
-      <div class="toolbar">
-        <label class="search-wrap">
-          <span class="search-icon" aria-hidden="true">⌕</span>
-          <input id="search" type="search" placeholder="Filter this folder…" autocomplete="off" aria-label="Filter current folder">
-        </label>
-        <label class="sort-wrap">
-          <span class="sr-only">Sort entries</span>
-          <select id="sort">
-            <option value="name-asc">Name A–Z</option>
-            <option value="name-desc">Name Z–A</option>
-            <option value="size-desc">Largest first</option>
-            <option value="date-desc">Newest first</option>
-          </select>
-        </label>
-        <button id="refresh" class="icon-button" type="button" title="Refresh folder" aria-label="Refresh folder">↻</button>
-      </div>
-
-      <div class="list-summary">
-        <span id="entry-count">Loading dataset…</span>
-        <span id="folder-size"></span>
-      </div>
-      <div class="table-head" aria-hidden="true">
-        <span>Name</span><span>Size</span><span>Modified</span><span>Type</span><span></span>
+    </aside>
+    <main class="main-panel">
+      <div id="current-location" class="location-line">/</div>
+      <div class="table-head" id="table-head">
+        <button type="button" data-sort="name" class="sort-heading name-heading">Name <span class="sort-mark">⌄</span></button>
+        <button type="button" data-sort="date" class="sort-heading date-heading">Last modified <span class="sort-mark"></span></button>
+        <button type="button" data-sort="size" class="sort-heading size-heading">Size <span class="sort-mark"></span></button>
       </div>
       <div id="file-list" class="file-list" aria-live="polite">
-        <div class="state-message"><span class="spinner"></span><strong>Connecting to ShortGSI</strong>Loading the latest dataset listing…</div>
+        <div class="loading-state">Loading directory…</div>
       </div>
-      <div id="pagination" class="pagination" hidden><button id="load-more" type="button">Load more entries</button></div>
-
-      <footer class="browser-footer">
-        <span class="connection-state"><i id="status-dot"></i><span id="status-text">Connecting…</span></span>
-        <span>ShortGSI · <a href="https://huggingface.co/datasets/ItsErstic/ShortGSI" target="_blank" rel="noopener noreferrer">Dataset repository</a></span>
-      </footer>
-    </section>
-    <p class="page-note">This page is an index only. Files are stored and served by Hugging Face.</p>
-  </main>
+      <div class="list-footer">
+        <span id="entry-count">Loading…</span>
+        <span id="status-text">Connecting</span>
+      </div>
+      <div id="pagination" class="pagination" hidden>
+        <button id="load-more" type="button">Load more</button>
+      </div>
+    </main>
+  </div>
 </body>
 </html>
