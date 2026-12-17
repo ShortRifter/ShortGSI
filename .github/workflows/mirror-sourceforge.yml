@@ -12,7 +12,7 @@ on:
           - sourceforge
           - huggingface
       hf_repo_id:
-        description: Hugging Face dataset repository (default: ItsErstic/ShortGSI)
+        description: "Hugging Face dataset repository (default: ItsErstic/ShortGSI)"
         required: false
         default: ItsErstic/ShortGSI
         type: string
