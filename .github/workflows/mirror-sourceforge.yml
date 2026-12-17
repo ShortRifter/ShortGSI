@@ -1,8 +1,21 @@
-name: Mirror download to SourceForge
+name: Mirror download to SourceForge or Hugging Face
 
 on:
   workflow_dispatch:
     inputs:
+      upload_destination:
+        description: Upload destination
+        required: true
+        default: sourceforge
+        type: choice
+        options:
+          - sourceforge
+          - huggingface
+      hf_repo_id:
+        description: Hugging Face dataset repository (default: ItsErstic/ShortGSI)
+        required: false
+        default: ItsErstic/ShortGSI
+        type: string
       download_url:
         description: Direct HTTP(S) download URL
         required: true
@@ -38,6 +51,7 @@ jobs:
       DOWNLOAD_URL: ${{ inputs.download_url }}
       SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
       SOURCEFORGE_PASSWORD: ${{ secrets.SOURCEFORGE_PASSWORD }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
     steps:
       - name: Install transfer tools
@@ -464,7 +478,8 @@ jobs:
           print(f"Ready to upload {len(files)} file(s), {total} bytes.")
           PY
 
-      - name: Create destination path and upload
+      - name: Upload to SourceForge
+        if: inputs.upload_destination == 'sourceforge'
         shell: bash
         env:
           DESTINATION_PATH: ${{ steps.download.outputs.destination_path }}
@@ -526,3 +541,70 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           echo "Upload complete: $dir_url"
+
+      - name: Upload to Hugging Face
+        if: inputs.upload_destination == 'huggingface'
+        shell: bash
+        env:
+          HF_REPO_ID: ${{ inputs.hf_repo_id }}
+          DESTINATION_PATH: ${{ steps.download.outputs.destination_path }}
+          UPLOAD_DIR: ${{ runner.temp }}/shortgsi_upload
+        run: |
+          set -Eeuo pipefail
+
+          : "${HF_TOKEN:?Missing HF_TOKEN repository secret}"
+          : "${HF_REPO_ID:?Enter a Hugging Face dataset repository ID}"
+
+          python3 -m pip install --upgrade "huggingface_hub[hf_xet]"
+
+          python3 <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          token = os.environ["HF_TOKEN"]
+          repo_id = os.environ["HF_REPO_ID"].strip()
+          upload_dir = os.environ["UPLOAD_DIR"]
+          destination = os.environ.get("DESTINATION_PATH", "").strip().strip("/")
+
+          api = HfApi(token=token)
+          api.create_repo(
+              repo_id=repo_id,
+              repo_type="dataset",
+              private=False,
+              exist_ok=True,
+          )
+          api.upload_folder(
+              repo_id=repo_id,
+              repo_type="dataset",
+              folder_path=upload_dir,
+              path_in_repo=destination or ".",
+              commit_message="Upload files mirrored by ShortGSI",
+          )
+
+          files = [
+              path for path, _, names in os.walk(upload_dir)
+              for name in names
+          ]
+          print(f"Uploaded {len(files)} file(s) to https://huggingface.co/datasets/{repo_id}/tree/main")
+          PY
+
+          file_count="${{ steps.download.outputs.file_count }}"
+          total_bytes="${{ steps.download.outputs.total_bytes }}"
+          repo_url="https://huggingface.co/datasets/$HF_REPO_ID/tree/main"
+          if [[ -n "$DESTINATION_PATH" ]]; then
+            encoded_path="$(python3 -c 'from urllib.parse import quote; import sys; print(quote(sys.argv[1], safe="/"))' "$DESTINATION_PATH")"
+            repo_url="$repo_url/$encoded_path"
+          fi
+
+          {
+            echo "## Hugging Face upload complete"
+            echo
+            echo "- **Dataset repository:** [`$HF_REPO_ID`](https://huggingface.co/datasets/$HF_REPO_ID)"
+            echo "- **Destination folder:** `$DESTINATION_PATH`"
+            echo "- **Files uploaded:** $file_count"
+            echo "- **Total size:** $total_bytes bytes"
+            echo "- **Repository folder:** $repo_url"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Upload complete: $repo_url"
+
