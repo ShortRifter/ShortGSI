@@ -15,6 +15,7 @@
     direction: 1,
     expanded: new Set([""]),
     noteCache: new Map(),
+    repositoryReadme: undefined,
     treeRoot: {name:"ShortGSI", path:"", children:[], loaded:false}
   };
 
@@ -33,8 +34,35 @@
     return path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
   }
 
-  function fileUrl(path) {
+  function fileUrl(path, entry) {
+    if (entry && entry.download_url) return entry.download_url;
     return HF_ROOT + "/resolve/" + REVISION + "/" + encodePath(path) + "?download=true";
+  }
+
+  async function getRepositoryReadme() {
+    if (state.repositoryReadme !== undefined) return state.repositoryReadme;
+    const url = "https://api.github.com/repos/ShortRifter/ShortGSI/contents/README.md?ref=main";
+    try {
+      const response = await fetch(url, {
+        headers: {Accept:"application/vnd.github+json"},
+        cache: "no-store"
+      });
+      if (!response.ok) {
+        state.repositoryReadme = null;
+        return null;
+      }
+      const data = await response.json();
+      state.repositoryReadme = data && data.type === "file" ? {
+        name: "README.md",
+        path: "README.md",
+        type: "file",
+        size: Number(data.size) || 0,
+        download_url: data.download_url || "https://raw.githubusercontent.com/ShortRifter/ShortGSI/main/README.md"
+      } : null;
+    } catch (error) {
+      state.repositoryReadme = null;
+    }
+    return state.repositoryReadme;
   }
 
   function rawUrl(path) {
@@ -272,10 +300,7 @@
   }
 
   function pairedNotes() {
-    // Pair by basename in the current directory:
-    // "system.img" uses "system.md", never "system.img.md".
-    // Keep references to the actual API entries so path formatting cannot
-    // prevent a matched .md file from being hidden.
+    // Match "system.img" with "system.md" by basename, in this directory only.
     const notesByBasename = new Map();
     const byFile = new Map();
     const hiddenNotes = new Set();
@@ -284,21 +309,19 @@
       if (isFolder(entry)) return;
       const name = entryName(entry);
       if (!name.toLowerCase().endsWith(".md")) return;
-      const basename = name.slice(0, -3).toLocaleLowerCase();
-      notesByBasename.set(basename, entry);
+      notesByBasename.set(name.slice(0, -3).toLocaleLowerCase(), fullPathForEntry(entry));
     });
 
     state.entries.forEach(entry => {
       if (isFolder(entry)) return;
       const name = entryName(entry);
       if (name.toLowerCase().endsWith(".md")) return;
-
       const dot = name.lastIndexOf(".");
       const basename = (dot > 0 ? name.slice(0, dot) : name).toLocaleLowerCase();
-      const noteEntry = notesByBasename.get(basename);
-      if (noteEntry) {
-        byFile.set(entry, fullPathForEntry(noteEntry));
-        hiddenNotes.add(noteEntry);
+      const notePath = notesByBasename.get(basename);
+      if (notePath) {
+        byFile.set(fullPathForEntry(entry), notePath);
+        hiddenNotes.add(notePath);
       }
     });
 
@@ -417,7 +440,7 @@
     flushList();
   }
 
-  function addFileInfo(notePath, filePath) {
+  function addFileInfo(notePath, filePath, fileEntry) {
     const info = document.createElement("div");
     info.className = "file-info";
     info.hidden = true;
@@ -442,7 +465,7 @@
       }
       const download = document.createElement("a");
       download.className = "file-download";
-      download.href = fileUrl(filePath);
+      download.href = fileUrl(filePath, fileEntry);
       download.textContent = "Download";
       info.append(download);
       loaded = true;
@@ -485,7 +508,7 @@
     const link = document.createElement("a");
     link.className = "entry-name";
     link.textContent = name;
-    link.href = folder ? (path ? "?path=" + encodeURIComponent(path) : location.pathname) : fileUrl(path);
+    link.href = folder ? (path ? "?path=" + encodeURIComponent(path) : location.pathname) : fileUrl(path, entry);
     let infoController = null;
 
     if (folder) {
@@ -494,12 +517,12 @@
         navigate(path);
       });
     } else {
-      const notePath = notesForListing.byFile.get(entry);
+      const notePath = notesForListing.byFile.get(path);
       if (notePath) {
         row.classList.add("has-notes");
         link.title = "Show notes and download " + name;
         link.setAttribute("aria-expanded", "false");
-        infoController = addFileInfo(notePath, path);
+        infoController = addFileInfo(notePath, path, entry);
         link.addEventListener("click", event => {
           event.preventDefault();
           infoController.toggle();
@@ -535,7 +558,7 @@
     const query = el.search.value.trim().toLocaleLowerCase();
     const notesForListing = pairedNotes();
     const visible = sortEntries(state.entries.filter(entry => {
-      if (notesForListing.hiddenNotes.has(entry)) return false;
+      if (notesForListing.hiddenNotes.has(fullPathForEntry(entry))) return false;
       return entryName(entry).toLocaleLowerCase().includes(query);
     }));
     el.list.replaceChildren();
@@ -574,6 +597,14 @@
     const treePromise = ensureTreePath(state.path);
     try {
       const entries = await getAllEntries(folderUrl(state.path));
+      if (requestId !== state.requestId) return;
+
+      // The directory listing is backed by the Hugging Face dataset. Its README
+      // belongs to this GitHub project, so surface it only at the ShortGSI root.
+      if (!state.path && !entries.some(entry => entryName(entry).toLowerCase() === "readme.md")) {
+        const readme = await getRepositoryReadme();
+        if (readme) entries.unshift(readme);
+      }
       if (requestId !== state.requestId) return;
       state.entries = entries;
       renderEntries();
