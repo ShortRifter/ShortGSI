@@ -11,11 +11,6 @@ on:
         options:
           - sourceforge
           - huggingface
-      hf_repo_id:
-        description: "Hugging Face dataset repository (default: ItsErstic/ShortGSI)"
-        required: false
-        default: ItsErstic/ShortGSI
-        type: string
       download_url:
         description: Direct HTTP(S) download URL
         required: true
@@ -546,14 +541,13 @@ jobs:
         shell: bash
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          HF_REPO_ID: ${{ inputs.hf_repo_id }}
+          HF_REPO_ID: ItsErstic/ShortGSI
           DESTINATION_PATH: ${{ steps.download.outputs.destination_path }}
           UPLOAD_DIR: ${{ runner.temp }}/shortgsi_upload
         run: |
           set -Eeuo pipefail
 
           : "${HF_TOKEN:?Missing HF_TOKEN repository secret}"
-          : "${HF_REPO_ID:?Enter a Hugging Face dataset repository ID}"
 
           python3 -m pip install --upgrade "huggingface_hub[hf_xet]"
 
