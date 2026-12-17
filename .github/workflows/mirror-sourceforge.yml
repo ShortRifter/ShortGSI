@@ -24,6 +24,11 @@ on:
         description: Optional output filename (for extracted files, system.img defaults to the archive name)
         required: false
         type: string
+      notes:
+        description: "Optional Markdown notes saved as NOTES.md in the Hugging Face destination folder"
+        required: false
+        default: ""
+        type: string
       extract_archive:
         description: Extract ZIP, GZ, XZ, TAR.GZ, or TAR.XZ before uploading
         required: false
@@ -544,6 +549,7 @@ jobs:
           HF_REPO_ID: ItsErstic/ShortGSI
           DESTINATION_PATH: ${{ steps.download.outputs.destination_path }}
           UPLOAD_DIR: ${{ runner.temp }}/shortgsi_upload
+          NOTES_CONTENT: ${{ inputs.notes }}
         run: |
           set -Eeuo pipefail
 
@@ -559,6 +565,13 @@ jobs:
           repo_id = os.environ["HF_REPO_ID"].strip()
           upload_dir = os.environ["UPLOAD_DIR"]
           destination = os.environ.get("DESTINATION_PATH", "").strip().strip("/")
+          notes_content = os.environ.get("NOTES_CONTENT", "")
+
+          if notes_content.strip():
+              from pathlib import Path
+              notes_path = Path(upload_dir) / "NOTES.md"
+              notes_path.write_text(notes_content.rstrip() + "\\n", encoding="utf-8")
+              print(f"Created {notes_path.name} beside the uploaded files.")
 
           api = HfApi(token=token)
           api.create_repo(
@@ -575,15 +588,14 @@ jobs:
               commit_message="Upload files mirrored by ShortGSI",
           )
 
-          files = [
-              path for path, _, names in os.walk(upload_dir)
-              for name in names
-          ]
-          print(f"Uploaded {len(files)} file(s) to https://huggingface.co/datasets/{repo_id}/tree/main")
+          from pathlib import Path
+          files = [path for path in Path(upload_dir).rglob("*") if path.is_file()]
+          total_bytes = sum(path.stat().st_size for path in files)
+          print(f"Uploaded {len(files)} file(s), {total_bytes} bytes to https://huggingface.co/datasets/{repo_id}/tree/main")
           PY
 
-          file_count="${{ steps.download.outputs.file_count }}"
-          total_bytes="${{ steps.download.outputs.total_bytes }}"
+          file_count="$(find "$UPLOAD_DIR" -type f | wc -l | tr -d ' ')"
+          total_bytes="$(find "$UPLOAD_DIR" -type f -printf '%s\\n' | awk '{ total += $1 } END { print total + 0 }')"
           repo_url="https://huggingface.co/datasets/$HF_REPO_ID/tree/main"
           if [[ -n "$DESTINATION_PATH" ]]; then
             encoded_path="$(python3 -c 'from urllib.parse import quote; import sys; print(quote(sys.argv[1], safe="/"))' "$DESTINATION_PATH")"
