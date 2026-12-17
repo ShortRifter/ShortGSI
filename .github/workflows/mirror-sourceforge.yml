@@ -51,7 +51,6 @@ jobs:
       DOWNLOAD_URL: ${{ inputs.download_url }}
       SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
       SOURCEFORGE_PASSWORD: ${{ secrets.SOURCEFORGE_PASSWORD }}
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
 
     steps:
       - name: Install transfer tools
@@ -546,6 +545,7 @@ jobs:
         if: inputs.upload_destination == 'huggingface'
         shell: bash
         env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO_ID: ${{ inputs.hf_repo_id }}
           DESTINATION_PATH: ${{ steps.download.outputs.destination_path }}
           UPLOAD_DIR: ${{ runner.temp }}/shortgsi_upload
@@ -577,7 +577,7 @@ jobs:
               repo_id=repo_id,
               repo_type="dataset",
               folder_path=upload_dir,
-              path_in_repo=destination or ".",
+              path_in_repo=destination,
               commit_message="Upload files mirrored by ShortGSI",
           )
 
