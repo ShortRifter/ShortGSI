@@ -265,27 +265,41 @@
 
   function fullPathForEntry(entry) {
     const name = entryName(entry);
-    return entry.path || (state.path ? state.path + "/" + name : name);
+    let raw = String(entry.path || entry.name || name);
+    while (raw.startsWith("/")) raw = raw.slice(1);
+    if (!state.path || raw === state.path || raw.startsWith(state.path + "/")) return raw;
+    return state.path + "/" + raw;
   }
 
   function pairedNotes() {
-    const pathSet = new Set(state.entries.filter(entry => !isFolder(entry)).map(fullPathForEntry));
+    // All entries in this response belong to the same directory. Pair solely by
+    // basename: "system.img" uses "system.md", not "system.img.md".
+    const notesByBasename = new Map();
     const byFile = new Map();
     const hiddenNotes = new Set();
 
     state.entries.forEach(entry => {
       if (isFolder(entry)) return;
       const name = entryName(entry);
+      if (name.toLowerCase().endsWith(".md")) {
+        const basename = name.slice(0, -3).toLocaleLowerCase();
+        notesByBasename.set(basename, fullPathForEntry(entry));
+      }
+    });
+
+    state.entries.forEach(entry => {
+      if (isFolder(entry)) return;
+      const name = entryName(entry);
       if (name.toLowerCase().endsWith(".md")) return;
       const dot = name.lastIndexOf(".");
-      const base = dot > 0 ? name.slice(0, dot) : name;
-      const parent = fullPathForEntry(entry).split("/").slice(0, -1).join("/");
-      const notePath = (parent ? parent + "/" : "") + base + ".md";
-      if (pathSet.has(notePath)) {
+      const basename = (dot > 0 ? name.slice(0, dot) : name).toLocaleLowerCase();
+      const notePath = notesByBasename.get(basename);
+      if (notePath) {
         byFile.set(fullPathForEntry(entry), notePath);
         hiddenNotes.add(notePath);
       }
     });
+
     return {byFile:byFile, hiddenNotes:hiddenNotes};
   }
 
@@ -401,18 +415,47 @@
     flushList();
   }
 
-  function addFileInfo(row, notePath) {
+  function addFileInfo(row, notePath, filePath) {
     const info = document.createElement("div");
     info.className = "file-info";
     info.hidden = true;
     row.append(info);
-    fetchNote(notePath).then(markdown => {
-      if (!row.isConnected) return;
-      renderMarkdown(info, markdown);
-      info.hidden = !info.childNodes.length;
-    }).catch(() => {
-      info.remove();
-    });
+    let loaded = false;
+    let loading = false;
+
+    async function load() {
+      if (loaded || loading) return;
+      loading = true;
+      const content = document.createElement("div");
+      content.className = "file-note-content";
+      content.textContent = "Loading notes…";
+      info.append(content);
+      try {
+        const markdown = await fetchNote(notePath);
+        if (!row.isConnected) return;
+        renderMarkdown(content, markdown);
+        if (!markdown.trim()) content.textContent = "No notes provided.";
+      } catch (error) {
+        if (!row.isConnected) return;
+        content.textContent = "Could not load this file's notes.";
+      }
+      const download = document.createElement("a");
+      download.className = "file-download";
+      download.href = fileUrl(filePath);
+      download.textContent = "Download";
+      info.append(download);
+      loaded = true;
+      loading = false;
+    }
+
+    return {
+      toggle() {
+        info.hidden = !info.hidden;
+        const link = row.querySelector(".entry-name");
+        if (link) link.setAttribute("aria-expanded", String(!info.hidden));
+        if (!info.hidden) load();
+      }
+    };
   }
 
   function sortEntries(entries) {
@@ -447,7 +490,19 @@
         navigate(path);
       });
     } else {
-      link.title = "Download " + name;
+      const notePath = notesForListing.byFile.get(path);
+      if (notePath) {
+        row.classList.add("has-notes");
+        link.title = "Show notes and download " + name;
+        link.setAttribute("aria-expanded", "false");
+        const infoController = addFileInfo(row, notePath, path);
+        link.addEventListener("click", event => {
+          event.preventDefault();
+          infoController.toggle();
+        });
+      } else {
+        link.title = "Download " + name;
+      }
     }
     nameCell.append(link);
 
@@ -459,9 +514,6 @@
     size.className = "entry-size";
     size.textContent = parentRow || folder ? "—" : formatSize(entry.size);
     row.append(nameCell, date, size);
-
-    const notePath = !parentRow && !folder ? notesForListing.byFile.get(path) : null;
-    if (notePath) addFileInfo(row, notePath);
     return row;
   }
 
