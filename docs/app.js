@@ -291,37 +291,59 @@
     el.list.append(box);
   }
 
+  function normalizeDatasetPath(value) {
+    return String(value || "")
+      .replace(/\\\\/g, "/")
+      .replace(/^\\.\\//, "")
+      .replace(/^\\/+|\\/+$/g, "");
+  }
+
   function fullPathForEntry(entry) {
     const name = entryName(entry);
-    let raw = String(entry.path || entry.name || name);
-    while (raw.startsWith("/")) raw = raw.slice(1);
+    const raw = normalizeDatasetPath(entry.path || entry.name || name);
     if (!state.path || raw === state.path || raw.startsWith(state.path + "/")) return raw;
-    return state.path + "/" + raw;
+    return normalizeDatasetPath(state.path + "/" + raw);
   }
 
   function pairedNotes() {
-    // Match "system.img" with "system.md" by basename, in this directory only.
-    const notesByBasename = new Map();
+    // Sidecars use the file basename: "system.img" pairs with "system.md".
+    // Also accept "system.img.md" so older uploads continue to work.
+    // Pair only within the same directory to avoid cross-folder collisions.
+    const notesByPath = new Map();
     const byFile = new Map();
     const hiddenNotes = new Set();
 
     state.entries.forEach(entry => {
       if (isFolder(entry)) return;
-      const name = entryName(entry);
-      if (!name.toLowerCase().endsWith(".md")) return;
-      notesByBasename.set(name.slice(0, -3).toLocaleLowerCase(), fullPathForEntry(entry));
+      const noteName = entryName(entry);
+      if (!noteName.toLowerCase().endsWith(".md")) return;
+      const notePath = fullPathForEntry(entry);
+      notesByPath.set(normalizeDatasetPath(notePath).toLocaleLowerCase(), notePath);
     });
 
     state.entries.forEach(entry => {
       if (isFolder(entry)) return;
       const name = entryName(entry);
       if (name.toLowerCase().endsWith(".md")) return;
+
+      const filePath = fullPathForEntry(entry);
+      const slash = filePath.lastIndexOf("/");
+      const directory = slash >= 0 ? filePath.slice(0, slash + 1) : "";
       const dot = name.lastIndexOf(".");
-      const basename = (dot > 0 ? name.slice(0, dot) : name).toLocaleLowerCase();
-      const notePath = notesByBasename.get(basename);
+      const stem = dot > 0 ? name.slice(0, dot) : name;
+      const candidates = [
+        directory + stem + ".md",
+        directory + name + ".md"
+      ];
+      let notePath = null;
+      for (const candidate of candidates) {
+        notePath = notesByPath.get(normalizeDatasetPath(candidate).toLocaleLowerCase());
+        if (notePath) break;
+      }
+
       if (notePath) {
-        byFile.set(fullPathForEntry(entry), notePath);
-        hiddenNotes.add(notePath);
+        byFile.set(normalizeDatasetPath(filePath).toLocaleLowerCase(), notePath);
+        hiddenNotes.add(normalizeDatasetPath(notePath).toLocaleLowerCase());
       }
     });
 
@@ -517,7 +539,7 @@
         navigate(path);
       });
     } else {
-      const notePath = notesForListing.byFile.get(path);
+      const notePath = notesForListing.byFile.get(normalizeDatasetPath(path).toLocaleLowerCase());
       if (notePath) {
         row.classList.add("has-notes");
         link.title = "Show notes and download " + name;
@@ -558,7 +580,7 @@
     const query = el.search.value.trim().toLocaleLowerCase();
     const notesForListing = pairedNotes();
     const visible = sortEntries(state.entries.filter(entry => {
-      if (notesForListing.hiddenNotes.has(fullPathForEntry(entry))) return false;
+      if (notesForListing.hiddenNotes.has(normalizeDatasetPath(fullPathForEntry(entry)).toLocaleLowerCase())) return false;
       return entryName(entry).toLocaleLowerCase().includes(query);
     }));
     el.list.replaceChildren();
