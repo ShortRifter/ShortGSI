@@ -56,7 +56,7 @@ jobs:
       - name: Install transfer tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends curl aria2 openssh-client rsync sshpass python3
+          sudo apt-get install -y --no-install-recommends wget openssh-client rsync sshpass python3
 
       - name: Validate inputs and download
         id: download
@@ -173,45 +173,30 @@ jobs:
           download_dir="$RUNNER_TEMP/shortgsi_download"
           mkdir -p "$download_dir"
 
-          # aria2 opens up to 16 HTTP range connections to the source server.
-          # If the server does not support ranges, aria2 automatically falls
-          # back to fewer connections instead of failing the download.
-          aria2_options=(
-            --max-connection-per-server=16
-            --split=16
-            --min-split-size=1M
-            --file-allocation=none
-            --continue=true
-            --allow-overwrite=true
-            --auto-file-renaming=false
-            --max-tries=5
-            --retry-wait=3
+          # GNU Wget follows redirects and honours the server's Content-Disposition
+          # filename, preserving the source file's real extension.
+          wget_options=(
+            --content-disposition
+            --trust-server-names
+            --tries=5
+            --waitretry=3
+            --retry-connrefused
             --connect-timeout=30
             --timeout=60
-            --max-download-result=1
-            --summary-interval=10
-            --console-log-level=notice
-            --download-result=hide
+            --read-timeout=60
+            --progress=dot:giga
+            --directory-prefix="$download_dir"
           )
 
-          # PixelDrain's CDN can return an invalid Content-Range response even
-          # with one aria2 connection. Use curl's single sequential GET (no Range).
-          echo "Downloading with server-provided filename so its real extension is preserved..."
+          echo "Downloading with Wget and preserving the server-provided filename..."
           if [[ "$download_url" == https://cdn.pixeldrain.eu.cc/* ]]; then
-            echo "PixelDrain detected: using a single non-range curl transfer."
-            (
-              cd "$download_dir"
-              curl --fail --location --show-error \
-                --retry 5 --retry-all-errors --retry-delay 3 \
-                --connect-timeout 30 \
-                --remote-name --remote-header-name \
-                "$download_url"
-            )
+            # PixelDrain's CDN has returned invalid Content-Range responses before.
+            # Avoid resume/range requests for this host and use one sequential GET.
+            echo "PixelDrain detected: using Wget without range-resume requests."
+            wget "${wget_options[@]}" "$download_url"
           else
-            aria2c "${aria2_options[@]}" \
-              --dir="$download_dir" \
-              --content-disposition=true \
-              "$download_url"
+            # Resume an interrupted transfer when the source supports HTTP ranges.
+            wget "${wget_options[@]}" --continue "$download_url"
           fi
 
           # Detect the actual downloaded name first. In extraction mode, keep the
@@ -226,7 +211,7 @@ jobs:
           extract_archive = sys.argv[3].strip().lower() == "true"
           files = [
               p for p in root.iterdir()
-              if p.is_file() and not p.name.endswith(".aria2")
+              if p.is_file()
           ]
           if len(files) != 1:
               raise SystemExit(
