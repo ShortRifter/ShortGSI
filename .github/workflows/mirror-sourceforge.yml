@@ -189,15 +189,9 @@ jobs:
           )
 
           echo "Downloading with Wget and preserving the server-provided filename..."
-          if [[ "$download_url" == https://cdn.pixeldrain.eu.cc/* ]]; then
-            # PixelDrain's CDN has returned invalid Content-Range responses before.
-            # Avoid resume/range requests for this host and use one sequential GET.
-            echo "PixelDrain detected: using Wget without range-resume requests."
-            wget "${wget_options[@]}" "$download_url"
-          else
-            # Resume an interrupted transfer when the source supports HTTP ranges.
-            wget "${wget_options[@]}" --continue "$download_url"
-          fi
+          # Use the same Wget transfer path for every host, including PixelDrain.
+          # Wget will resume interrupted downloads when the server supports ranges.
+          wget "${wget_options[@]}" --continue "$download_url"
 
           # Detect the actual downloaded name first. In extraction mode, keep the
           # archive untouched and apply any filename override to the extracted file.
