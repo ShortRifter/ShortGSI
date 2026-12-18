@@ -293,9 +293,9 @@
 
   function normalizeDatasetPath(value) {
     return String(value || "")
-      .replace(/\\\\/g, "/")
-      .replace(/^\\.\\//, "")
-      .replace(/^\\/+|\\/+$/g, "");
+      .replace(/\\/g, "/")
+      .replace(/^\.\//, "")
+      .replace(/^\/+|\/+$/g, "");
   }
 
   function fullPathForEntry(entry) {
