@@ -520,14 +520,48 @@ jobs:
             remote_dir="$remote_dir/$DESTINATION_PATH"
           fi
 
-          # The SourceForge host fingerprint was verified before authentication.
-          ssh_transport="sshpass -e ssh -F $SOURCEFORGE_SSH_CONFIG -p 22"
+          # Use the SFTP subsystem directly. rsync requires a clean remote shell,
+          # but SourceForge's SSH login emits a missing-home-directory warning.
+          python3 - "$RUNNER_TEMP/shortgsi_upload" "$DESTINATION_PATH" "$RUNNER_TEMP/sourceforge-upload.sftp" <<'PY'
+          import sys
+          from pathlib import Path, PurePosixPath
 
-          rsync -avP --partial --human-readable \
-            -e "$ssh_transport" \
-            --rsync-path="mkdir -p '$remote_dir' && rsync" \
-            -- "$RUNNER_TEMP/shortgsi_upload/" \
-            "$SOURCEFORGE_USERNAME@frs.sourceforge.net:'$remote_dir/'"
+          local_root = Path(sys.argv[1])
+          destination = sys.argv[2].strip("/")
+          batch_path = Path(sys.argv[3])
+          remote_root = PurePosixPath("/home/frs/project/shortgsi")
+          remote_destination = remote_root.joinpath(*PurePosixPath(destination).parts) if destination else remote_root
+
+          def quote(value):
+              value = str(value)
+              if any(c in value for c in ('"', "\\n", "\\r", "\\0")):
+                  raise SystemExit("ERROR: unsupported character in SFTP path.")
+              return '"' + value.replace("\\\\", "\\\\\\\\").replace('"', '\\"') + '"'
+
+          commands = []
+          current = PurePosixPath("/")
+          for part in remote_destination.parts[1:]:
+              current = current / part
+              commands.append("-mkdir " + quote(current))
+
+          files = sorted(p for p in local_root.rglob("*") if p.is_file())
+          directories = sorted((p for p in local_root.rglob("*") if p.is_dir()),
+                               key=lambda p: (len(p.relative_to(local_root).parts), p.as_posix()))
+          for directory in directories:
+              relative = directory.relative_to(local_root).as_posix()
+              commands.append("-mkdir " + quote(remote_destination / relative))
+          for local_file in files:
+              relative = local_file.relative_to(local_root).as_posix()
+              commands.append("put -p " + quote(local_file) + " " + quote(remote_destination / relative))
+
+          if not files:
+              raise SystemExit("ERROR: there are no files to upload.")
+          batch_path.write_text("\\n".join(commands) + "\\n", encoding="utf-8")
+          print(f"Prepared SFTP upload: {len(files)} file(s), {len(commands)} operations.")
+          PY
+
+          # The SourceForge host fingerprint was verified before authentication.
+          sshpass -e sftp -F "$SOURCEFORGE_SSH_CONFIG" -P 22 -b "$RUNNER_TEMP/sourceforge-upload.sftp" "$SOURCEFORGE_USERNAME@frs.sourceforge.net"
 
           file_count="${{ steps.download.outputs.file_count }}"
           total_bytes="${{ steps.download.outputs.total_bytes }}"
