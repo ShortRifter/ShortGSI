@@ -520,7 +520,7 @@ jobs:
             remote_dir="$remote_dir/$DESTINATION_PATH"
           fi
 
-          # Host and account keys were configured and verified in the SSH setup step.
+          # The SourceForge host fingerprint was verified before authentication.
           ssh_transport="sshpass -e ssh -F $SOURCEFORGE_SSH_CONFIG -p 22"
 
           rsync -avP --partial --human-readable \
