@@ -275,10 +275,13 @@ jobs:
                   for item in action["files"]:
                       relative = item["relative"]
                       remote_file = remote("/".join(filter(None, [destination, relative])))
-                      parent_relative = "/".join(filter(None, [destination, str(Path(relative).parent).replace(".", "").strip("/")]))
-                      parent_path = remote(parent_relative)
-                      if parent_path != remote(destination):
-                          batch.append("-mkdir " + q(parent_path))
+                      # Create every extracted subfolder from shallowest to deepest.
+                      # The leading '-' keeps processing if a directory already exists.
+                      prefix = []
+                      for part in relative.split("/")[:-1]:
+                          prefix.append(part)
+                          nested_relative = "/".join(filter(None, [destination, "/".join(prefix)]))
+                          batch.append("-mkdir " + q(remote(nested_relative)))
                       batch.append("put -p " + q(item["local"]) + " " + q(remote_file))
 
           if not batch:
