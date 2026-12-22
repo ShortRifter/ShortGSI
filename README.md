@@ -76,10 +76,11 @@ The upload uses rsync over SSH, which supports resuming interrupted large transf
 The ShortGSI website uploader at \`/upload/\` can queue multiple SourceForge changes into one GitHub Actions run:
 
 - **Create a folder or a new empty file** in the folder currently being browsed. Type its name and press Enter.
+- **Edit an existing file** by opening its name. The inline editor reads and queues UTF-8 text files up to 24 KiB; binary and larger files stay read-only.
 - **Upload file** from a direct HTTP(S) URL, optionally extracting ZIP, GZ, XZ, TAR.GZ, TAR.XZ, or TAR archives.
 - **Delete selected files** and **delete selected empty folders**.
 - **Move selected files or folders** into the folder currently being browsed.
 
-The uploader shows an ordered action plan before dispatch. Review the plan, remove mistakes, then execute it as one workflow. The bulk workflow uses SFTP against \`frs.sourceforge.net\` and keeps SourceForge credentials in repository secrets. Folder deletion uses SFTP \`rmdir\`, so folders must be empty; queue child-file deletions before deleting their parent folders.
+The uploader shows an ordered action plan before dispatch. Text edits are uploaded as replacements only when the reviewed batch runs. Review the plan, remove mistakes, then execute it as one workflow. The bulk workflow uses SFTP against \`frs.sourceforge.net\` and keeps SourceForge credentials in repository secrets. Folder deletion uses SFTP \`rmdir\`, so folders must be empty; queue child-file deletions before deleting their parent folders.
 
 The open folder is automatically the upload and move destination. Creating a file queues an empty file and refuses to replace an existing path. The action plan is capped at 50 actions per run. The operations run sequentially and are not transactional: if one operation fails, earlier operations may already have completed. Always review the plan carefully before confirming.
