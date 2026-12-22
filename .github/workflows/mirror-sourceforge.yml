@@ -521,9 +521,9 @@ jobs:
           fi
 
           # Host and account keys were configured and verified in the SSH setup step.
-          ssh_transport="ssh -F $SOURCEFORGE_SSH_CONFIG -p 22"
+          ssh_transport="sshpass -e ssh -F $SOURCEFORGE_SSH_CONFIG -p 22"
 
-          sshpass -e rsync -avP --partial --human-readable \
+          rsync -avP --partial --human-readable \
             -e "$ssh_transport" \
             --rsync-path="mkdir -p '$remote_dir' && rsync" \
             -- "$RUNNER_TEMP/shortgsi_upload/" \
