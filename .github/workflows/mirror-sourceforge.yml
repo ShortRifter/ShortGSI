@@ -51,6 +51,7 @@ jobs:
       DOWNLOAD_URL: ${{ inputs.download_url }}
       SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
       SOURCEFORGE_PASSWORD: ${{ secrets.SOURCEFORGE_PASSWORD }}
+      SSHPASS: ${{ secrets.SOURCEFORGE_PASSWORD }}
 
     steps:
       - name: Install transfer tools
