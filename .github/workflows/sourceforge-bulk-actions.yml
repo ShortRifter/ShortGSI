@@ -157,6 +157,21 @@ jobs:
                   local_file.touch(exist_ok=False)
                   actions.append({"type":kind, "path":path, "local":str(local_file)})
 
+              elif kind == "edit_file":
+                  path = raw.get("path")
+                  content = raw.get("content")
+                  if not valid_relative_path(path):
+                      fail(f"Action {index}: invalid file path.")
+                  if not isinstance(content, str) or "\0" in content:
+                      fail(f"Action {index}: edited content must be UTF-8 text without NUL characters.")
+                  encoded = content.encode("utf-8")
+                  if len(encoded) > 24 * 1024:
+                      fail(f"Action {index}: text edits are limited to 24 KiB.")
+                  local_file = WORK / f"edit-file-{index:02d}"
+                  with local_file.open("w", encoding="utf-8", newline="") as output:
+                      output.write(content)
+                  actions.append({"type":kind, "path":path, "local":str(local_file), "bytes":len(encoded)})
+
               elif kind == "delete_file":
                   path = raw.get("path")
                   if not valid_relative_path(path):
@@ -324,7 +339,10 @@ jobs:
                   summary.append(f"{index}. Create folder: {action['path']}")
               elif kind == "create_file":
                   batch.append("put -p " + q(action["local"]) + " " + q(remote(action["path"])))
-                  summary.append(f"Create empty file: {action['path']}")
+                  summary.append(f"{index}. Create empty file: {action['path']}")
+              elif kind == "edit_file":
+                  batch.append("put -p " + q(action["local"]) + " " + q(remote(action["path"])))
+                  summary.append(f"{index}. Edit text file ({action['bytes']} bytes): {action['path']}")
               elif kind == "delete_file":
                   batch.append("rm " + q(remote(action["path"])))
                   summary.append(f"{index}. Delete file: {action['path']}")
