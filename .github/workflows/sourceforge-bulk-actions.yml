@@ -23,7 +23,6 @@ jobs:
     env:
       SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
       SOURCEFORGE_PASSWORD: ${{ secrets.SOURCEFORGE_PASSWORD }}
-      SOURCEFORGE_SSH_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
       SSHPASS: ${{ secrets.SOURCEFORGE_PASSWORD }}
       ACTIONS_JSON: ${{ inputs.actions_json }}
 
@@ -59,43 +58,23 @@ jobs:
           awk '$2 == "ssh-ed25519" {print}' "$raw_hosts" > "$known_hosts"
           test -s "$known_hosts"
           ssh_config="$RUNNER_TEMP/sourceforge_ssh_config"
-          if [[ -n "${SOURCEFORGE_SSH_KEY:-}" ]]; then
-            identity_file="$RUNNER_TEMP/sourceforge_identity"
-            printf '%s\\n' "$SOURCEFORGE_SSH_KEY" > "$identity_file"
-            chmod 600 "$identity_file"
-            cat > "$ssh_config" <<EOF
-          Host frs.sourceforge.net
-            BatchMode yes
-            PubkeyAuthentication yes
-            PreferredAuthentications publickey
-            IdentitiesOnly yes
-            IdentityFile $identity_file
-            PasswordAuthentication no
-            KbdInteractiveAuthentication no
-            StrictHostKeyChecking yes
-            UserKnownHostsFile $known_hosts
-            GlobalKnownHostsFile /dev/null
-            ServerAliveInterval 30
-            ServerAliveCountMax 3
-          EOF
-            echo "Using the registered SourceForge SSH key."
-          else
-            : "${SOURCEFORGE_PASSWORD:?Set SOURCEFORGE_SSH_KEY (recommended) or SOURCEFORGE_PASSWORD in repository secrets}"
-            cat > "$ssh_config" <<EOF
+          : "${SOURCEFORGE_PASSWORD:?Set SOURCEFORGE_PASSWORD in repository secrets}"
+          cat > "$ssh_config" <<EOF
           Host frs.sourceforge.net
             BatchMode no
             PubkeyAuthentication no
-            PreferredAuthentications keyboard-interactive,password
-            PasswordAuthentication yes
+            PreferredAuthentications keyboard-interactive
+            PasswordAuthentication no
             KbdInteractiveAuthentication yes
+            ChallengeResponseAuthentication yes
+            NumberOfPasswordPrompts 1
             StrictHostKeyChecking yes
             UserKnownHostsFile $known_hosts
             GlobalKnownHostsFile /dev/null
             ServerAliveInterval 30
             ServerAliveCountMax 3
           EOF
-            echo "Using SourceForge password authentication fallback."
-          fi
+          echo "Using SourceForge keyboard-interactive password authentication."
           chmod 600 "$ssh_config"
           echo "SOURCEFORGE_SSH_CONFIG=$ssh_config" >> "$GITHUB_ENV"
           echo "Verified SourceForge FRS ED25519 host fingerprint: $expected_fingerprint"
