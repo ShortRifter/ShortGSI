@@ -1,0 +1,332 @@
+name: Apply SourceForge bulk actions
+
+on:
+  workflow_dispatch:
+    inputs:
+      actions_json:
+        description: JSON action plan created by the ShortGSI uploader
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shortgsi-sourceforge-bulk
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    name: Apply reviewed SourceForge action plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      SOURCEFORGE_USERNAME: \${{ secrets.SOURCEFORGE_USERNAME }}
+      SOURCEFORGE_PASSWORD: \${{ secrets.SOURCEFORGE_PASSWORD }}
+      ACTIONS_JSON: \${{ inputs.actions_json }}
+
+    steps:
+      - name: Install SFTP tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-client sshpass wget python3
+
+      - name: Validate, download, and prepare the action plan
+        id: prepare
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          : "\${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
+          : "\${SOURCEFORGE_PASSWORD:?Missing SOURCEFORGE_PASSWORD repository secret}"
+
+          python3 <<'PY'
+          import gzip
+          import json
+          import lzma
+          import os
+          import re
+          import stat
+          import subprocess
+          import tarfile
+          import zipfile
+          from pathlib import Path, PurePosixPath
+          from urllib.parse import urlsplit
+
+          ROOT = "/home/frs/project/shortgsi"
+          WORK = Path(os.environ["RUNNER_TEMP"]) / "shortgsi-bulk"
+          WORK.mkdir(parents=True, exist_ok=True)
+          ALLOWED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ +.,=+#~@!()-[]")
+          MAX_ACTIONS = 50
+          MAX_EXTRACTED_BYTES = 10_000_000_000
+
+          def fail(message):
+              raise SystemExit("ERROR: " + message)
+
+          def valid_component(part):
+              return bool(part) and part not in (".", "..") and len(part) <= 255 and \
+                  all(ch in ALLOWED for ch in part) and not part.startswith((".", " ")) and not part.endswith(" ")
+
+          def valid_relative_path(value, allow_empty=False):
+              if value == "" and allow_empty:
+                  return True
+              if not isinstance(value, str) or not value or value.startswith("/") or "\\" in value or "\0" in value:
+                  return False
+              return all(valid_component(part) for part in value.split("/"))
+
+          try:
+              raw_actions = json.loads(os.environ.get("ACTIONS_JSON", ""))
+          except Exception as exc:
+              fail(f"Action plan is not valid JSON: {exc}")
+
+          if not isinstance(raw_actions, list) or not 1 <= len(raw_actions) <= MAX_ACTIONS:
+              fail(f"Action plan must contain between 1 and {MAX_ACTIONS} actions.")
+
+          actions = []
+          for index, raw in enumerate(raw_actions, 1):
+              if not isinstance(raw, dict):
+                  fail(f"Action {index} is not an object.")
+              kind = raw.get("type")
+
+              if kind == "create_folder":
+                  path = raw.get("path")
+                  if not valid_relative_path(path):
+                      fail(f"Action {index}: invalid folder path.")
+                  actions.append({"type":kind, "path":path})
+
+              elif kind == "delete_file":
+                  path = raw.get("path")
+                  if not valid_relative_path(path):
+                      fail(f"Action {index}: invalid file path.")
+                  actions.append({"type":kind, "path":path})
+
+              elif kind == "delete_folder":
+                  path = raw.get("path")
+                  if not valid_relative_path(path):
+                      fail(f"Action {index}: invalid folder path.")
+                  actions.append({"type":kind, "path":path})
+
+              elif kind == "move":
+                  source = raw.get("source")
+                  destination = raw.get("destination")
+                  if not valid_relative_path(source) or not valid_relative_path(destination, allow_empty=True):
+                      fail(f"Action {index}: invalid move source or destination folder.")
+                  if destination == source or (destination and destination.startswith(source + "/")):
+                      fail(f"Action {index}: cannot move a folder into itself or one of its descendants.")
+                  actions.append({"type":kind, "source":source, "destination":destination})
+
+              elif kind == "upload_file":
+                  destination = raw.get("destination")
+                  url = raw.get("url")
+                  extract = raw.get("extract") is True
+                  if not valid_relative_path(destination, allow_empty=True):
+                      fail(f"Action {index}: invalid upload destination folder.")
+                  if not isinstance(url, str) or any(ch in url for ch in ("\n", "\r", "\0")):
+                      fail(f"Action {index}: invalid download URL.")
+                  if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url):
+                      url = "https://" + url.lstrip("/")
+                  parsed = urlsplit(url)
+                  if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+                      fail(f"Action {index}: only HTTP and HTTPS URLs are supported.")
+                  if parsed.username or parsed.password:
+                      fail(f"Action {index}: credentials must not be embedded in the URL.")
+
+                  download_dir = WORK / f"download-{index:02d}"
+                  download_dir.mkdir(parents=True, exist_ok=True)
+                  subprocess.run([
+                      "wget", "--content-disposition", "--trust-server-names",
+                      "--tries=5", "--waitretry=3", "--retry-connrefused",
+                      "--connect-timeout=30", "--timeout=60", "--read-timeout=60",
+                      "--directory-prefix", str(download_dir), url
+                  ], check=True)
+
+                  downloaded = [p for p in download_dir.iterdir() if p.is_file()]
+                  if len(downloaded) != 1:
+                      fail(f"Action {index}: could not determine exactly one downloaded file.")
+                  archive = downloaded[0]
+                  if not extract:
+                      if not valid_component(archive.name):
+                          fail(f"Action {index}: downloaded filename is not supported by SourceForge: {archive.name!r}")
+                      upload_files = [(archive, archive.name)]
+                  else:
+                      extract_root = WORK / f"extract-{index:02d}"
+                      extract_root.mkdir(parents=True, exist_ok=True)
+                      total = [0]
+
+                      def safe_member(name):
+                          if not name or "\\" in name or name.startswith("/"):
+                              fail(f"Action {index}: unsafe archive path {name!r}.")
+                          parts = [p for p in name.rstrip("/").split("/") if p not in ("", ".")]
+                          if not parts or any(not valid_component(p) for p in parts) or any(p == ".." for p in parts):
+                              fail(f"Action {index}: unsupported archive path {name!r}.")
+                          return PurePosixPath(*parts)
+
+                      def target_for(relative):
+                          target = extract_root.joinpath(*relative.parts)
+                          if not target.resolve().is_relative_to(extract_root.resolve()):
+                              fail(f"Action {index}: archive path escapes the extraction folder.")
+                          target.parent.mkdir(parents=True, exist_ok=True)
+                          if target.exists():
+                              fail(f"Action {index}: duplicate archive output path {relative}.")
+                          return target
+
+                      def copy_stream(stream, target, expected=None):
+                          size = 0
+                          with target.open("xb") as output:
+                              while True:
+                                  chunk = stream.read(1024 * 1024)
+                                  if not chunk:
+                                      break
+                                  size += len(chunk)
+                                  total[0] += len(chunk)
+                                  if total[0] > MAX_EXTRACTED_BYTES:
+                                      fail(f"Action {index}: extracted data exceeds 10 GB.")
+                                  output.write(chunk)
+                          if expected is not None and size != expected:
+                              fail(f"Action {index}: truncated archive member {target.name}.")
+
+                      lower = archive.name.lower()
+                      if lower.endswith(".zip"):
+                          with zipfile.ZipFile(archive) as zf:
+                              for info in zf.infolist():
+                                  relative = safe_member(info.filename)
+                                  mode = (info.external_attr >> 16) & 0xFFFF
+                                  if stat.S_ISLNK(mode):
+                                      fail(f"Action {index}: ZIP symlinks are not allowed.")
+                                  if info.is_dir():
+                                      extract_root.joinpath(*relative.parts).mkdir(parents=True, exist_ok=True)
+                                      continue
+                                  if mode and not (stat.S_ISREG(mode) or stat.S_IFMT(mode) == 0):
+                                      fail(f"Action {index}: special ZIP entries are not allowed.")
+                                  with zf.open(info) as stream:
+                                      copy_stream(stream, target_for(relative), info.file_size)
+                      elif lower.endswith((".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar")):
+                          with tarfile.open(archive, "r:*") as tf:
+                              for member in tf:
+                                  relative = safe_member(member.name)
+                                  if member.isdir():
+                                      extract_root.joinpath(*relative.parts).mkdir(parents=True, exist_ok=True)
+                                      continue
+                                  if not member.isfile():
+                                      fail(f"Action {index}: TAR links and special entries are not allowed.")
+                                  stream = tf.extractfile(member)
+                                  if stream is None:
+                                      fail(f"Action {index}: could not read TAR member.")
+                                  with stream:
+                                      copy_stream(stream, target_for(relative), member.size)
+                      elif lower.endswith(".gz"):
+                          relative = safe_member(archive.name[:-3])
+                          with gzip.open(archive, "rb") as stream:
+                              copy_stream(stream, target_for(relative))
+                      elif lower.endswith(".xz"):
+                          relative = safe_member(archive.name[:-3])
+                          with lzma.open(archive, "rb") as stream:
+                              copy_stream(stream, target_for(relative))
+                      else:
+                          fail(f"Action {index}: unsupported archive format for extraction.")
+
+                      upload_files = []
+                      for local in extract_root.rglob("*"):
+                          if local.is_file():
+                              relative = local.relative_to(extract_root).as_posix()
+                              if not all(valid_component(p) for p in relative.split("/")):
+                                  fail(f"Action {index}: extracted filename is not supported by SourceForge.")
+                              upload_files.append((local, relative))
+                      if not upload_files:
+                          fail(f"Action {index}: archive contained no files.")
+
+                  actions.append({
+                      "type":kind,
+                      "destination":destination,
+                      "files":[{"local":str(local), "relative":relative} for local, relative in upload_files]
+                  })
+
+              else:
+                  fail(f"Action {index}: unsupported action type {kind!r}.")
+
+          batch = []
+          summary = []
+
+          def remote(relative):
+              return ROOT + ("/" + relative if relative else "")
+
+          def q(value):
+              # Every remote path component is restricted to characters safe inside double quotes.
+              return '"' + value + '"'
+
+          for index, action in enumerate(actions, 1):
+              kind = action["type"]
+              if kind == "create_folder":
+                  batch.append("mkdir " + q(remote(action["path"])))
+                  summary.append(f"{index}. Create folder: {action['path']}")
+              elif kind == "delete_file":
+                  batch.append("rm " + q(remote(action["path"])))
+                  summary.append(f"{index}. Delete file: {action['path']}")
+              elif kind == "delete_folder":
+                  batch.append("rmdir " + q(remote(action["path"])))
+                  summary.append(f"{index}. Delete empty folder: {action['path']}")
+              elif kind == "move":
+                  source_name = action["source"].split("/")[-1]
+                  destination_path = "/".join(filter(None, [action["destination"], source_name]))
+                  batch.append("rename " + q(remote(action["source"])) + " " + q(remote(destination_path)))
+                  summary.append(f"{index}. Move: {action['source']} → {destination_path}")
+              elif kind == "upload_file":
+                  destination = action["destination"]
+                  summary.append(f"{index}. Upload {len(action['files'])} file(s) into: {destination or '/'}")
+                  for item in action["files"]:
+                      relative = item["relative"]
+                      remote_file = remote("/".join(filter(None, [destination, relative])))
+                      parent_relative = "/".join(filter(None, [destination, str(Path(relative).parent).replace(".", "").strip("/")]))
+                      parent_path = remote(parent_relative)
+                      if parent_path != remote(destination):
+                          batch.append("-mkdir " + q(parent_path))
+                      batch.append("put -p " + q(item["local"]) + " " + q(remote_file))
+
+          if not batch:
+              fail("The action plan did not produce any operations.")
+
+          batch_path = WORK / "actions.sftp"
+          batch_path.write_text("\n".join(batch) + "\n", encoding="utf-8")
+          summary_path = WORK / "summary.txt"
+          summary_path.write_text("\n".join(summary) + "\n", encoding="utf-8")
+          print("Prepared action plan:")
+          print(summary_path.read_text())
+          print(f"SFTP batch contains {len(batch)} command(s).")
+          PY
+
+          echo "action_count=$(python3 -c 'import json,os; print(len(json.loads(os.environ["ACTIONS_JSON"])))')" >> "$GITHUB_OUTPUT"
+
+      - name: Apply reviewed actions over SFTP
+        shell: bash
+        env:
+          BATCH_FILE: \${{ runner.temp }}/shortgsi-bulk/actions.sftp
+        run: |
+          set -Eeuo pipefail
+          export SSHPASS="$SOURCEFORGE_PASSWORD"
+
+          # SourceForge documents SFTP as a supported File Release System method.
+          # Absolute paths avoid relying on the account's possibly missing home directory.
+          sshpass -e sftp \
+            -P 22 \
+            -oStrictHostKeyChecking=no \
+            -oUserKnownHostsFile=/dev/null \
+            -oGlobalKnownHostsFile=/dev/null \
+            -oPubkeyAuthentication=no \
+            -oPreferredAuthentications=keyboard-interactive,password \
+            -oKbdInteractiveAuthentication=yes \
+            -oPasswordAuthentication=yes \
+            -oServerAliveInterval=30 \
+            -oServerAliveCountMax=3 \
+            -b "$BATCH_FILE" \
+            "$SOURCEFORGE_USERNAME@frs.sourceforge.net"
+
+          unset SSHPASS
+
+          {
+            echo "## SourceForge bulk action plan completed"
+            echo
+            echo "The following actions were executed in order:"
+            echo
+            sed 's/^/- /' "$RUNNER_TEMP/shortgsi-bulk/summary.txt"
+            echo
+            echo "Folder deletion uses SFTP rmdir and therefore only succeeds for empty folders."
+          } >> "$GITHUB_STEP_SUMMARY"
