@@ -42,11 +42,19 @@ Open **Settings → Secrets and variables → Actions → Repository secrets** a
 | Secret | Value |
 | --- | --- |
 | `SOURCEFORGE_USERNAME` | Your SourceForge login username |
-| `SOURCEFORGE_PASSWORD` | Your SourceForge account password |
+| `SOURCEFORGE_SSH_KEY` | A dedicated OpenSSH private key for GitHub Actions |
 
-The workflow uses password authentication over SSH/rsync and never stores credentials in the repository. If SourceForge MFA requires an additional one-time code for shell access, a static password alone may not work for unattended runs.
+Generate a dedicated key for automated transfers:
 
-You must have project-admin or release-technician permission to manage the project's files.
+```bash
+ssh-keygen -t ed25519 -C "ShortGSI GitHub Actions" -N "" -f shortgsi_sourceforge_ed25519
+```
+
+Add the contents of `shortgsi_sourceforge_ed25519.pub` to your SourceForge account's [SSH Keys settings](https://sourceforge.net/auth/shell_services). Add the full private-key file `shortgsi_sourceforge_ed25519` as the `SOURCEFORGE_SSH_KEY` repository secret. **Never upload the private key to SourceForge or commit it to GitHub.** The `SOURCEFORGE_USERNAME` secret must belong to the same SourceForge account that owns the public key.
+
+The workflows pin the ED25519 host fingerprint published by SourceForge and use the matching private key. They suppress only OpenSSH's post-quantum warning for this legacy endpoint; the server itself still needs a cryptographic upgrade. The old `SOURCEFORGE_PASSWORD` secret is no longer used.
+
+You must be a SourceForge project member and have project-admin or release-technician permission to manage the project's files.
 
 ## Upload details
 
@@ -67,11 +75,11 @@ The upload uses rsync over SSH, which supports resuming interrupted large transf
 
 The ShortGSI website uploader at \`/upload/\` can queue multiple SourceForge changes into one GitHub Actions run:
 
-- **Create folder** in the folder currently being browsed.
+- **Create a folder or a new empty file** in the folder currently being browsed. Type its name and press Enter.
 - **Upload file** from a direct HTTP(S) URL, optionally extracting ZIP, GZ, XZ, TAR.GZ, TAR.XZ, or TAR archives.
 - **Delete selected files** and **delete selected empty folders**.
 - **Move selected files or folders** into the folder currently being browsed.
 
 The uploader shows an ordered action plan before dispatch. Review the plan, remove mistakes, then execute it as one workflow. The bulk workflow uses SFTP against \`frs.sourceforge.net\` and keeps SourceForge credentials in repository secrets. Folder deletion uses SFTP \`rmdir\`, so folders must be empty; queue child-file deletions before deleting their parent folders.
 
-The action plan is capped at 50 actions per run. The operations run sequentially and are not transactional: if one operation fails, earlier operations may already have completed. Always review the plan carefully before confirming.
+The open folder is automatically the upload and move destination. Creating a file queues an empty file and refuses to replace an existing path. The action plan is capped at 50 actions per run. The operations run sequentially and are not transactional: if one operation fails, earlier operations may already have completed. Always review the plan carefully before confirming.
