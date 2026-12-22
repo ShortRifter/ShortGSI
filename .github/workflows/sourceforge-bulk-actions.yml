@@ -23,6 +23,7 @@ jobs:
     env:
       SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
       SOURCEFORGE_PASSWORD: ${{ secrets.SOURCEFORGE_PASSWORD }}
+      SSHPASS: ${{ secrets.SOURCEFORGE_PASSWORD }}
       ACTIONS_JSON: ${{ inputs.actions_json }}
 
     steps:
