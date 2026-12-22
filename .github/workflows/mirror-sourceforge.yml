@@ -534,9 +534,9 @@ jobs:
 
           def quote(value):
               value = str(value)
-              if any(c in value for c in ('"', "\\n", "\\r", "\\0")):
+              if any(c in value for c in ('"', "\n", "\r", "\0")):
                   raise SystemExit("ERROR: unsupported character in SFTP path.")
-              return '"' + value.replace("\\\\", "\\\\\\\\").replace('"', '\\"') + '"'
+              return '"' + value.replace('"', '\\"') + '"'
 
           commands = []
           current = PurePosixPath("/")
@@ -556,7 +556,7 @@ jobs:
 
           if not files:
               raise SystemExit("ERROR: there are no files to upload.")
-          batch_path.write_text("\\n".join(commands) + "\\n", encoding="utf-8")
+          batch_path.write_text("\n".join(commands) + "\n", encoding="utf-8")
           print(f"Prepared SFTP upload: {len(files)} file(s), {len(commands)} operations.")
           PY
 
