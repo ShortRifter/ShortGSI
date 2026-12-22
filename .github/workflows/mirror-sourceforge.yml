@@ -514,10 +514,23 @@ jobs:
           : "${SOURCEFORGE_SSH_CONFIG:?SourceForge SSH setup did not complete}"
           : "${SOURCEFORGE_PASSWORD:?Missing SOURCEFORGE_PASSWORD repository secret}"
 
-          remote_root="/home/frs/project/shortgsi/"
-          remote_dir="${remote_root%/}"
-          if [[ -n "$DESTINATION_PATH" ]]; then
-            remote_dir="$remote_dir/$DESTINATION_PATH"
+          remote_root="/home/frs/project/shortgsi"
+          DESTINATION_PATH="${DESTINATION_PATH%/}"
+          case "$DESTINATION_PATH" in
+            "$remote_root")
+              DESTINATION_PATH=""
+              ;;
+            "$remote_root"/*)
+              DESTINATION_PATH="${DESTINATION_PATH#"$remote_root"/}"
+              ;;
+            /*)
+              echo "::error::Absolute destination must be inside $remote_root"
+              exit 1
+              ;;
+          esac
+          if [[ "$DESTINATION_PATH" == ".." || "$DESTINATION_PATH" == ../* || "$DESTINATION_PATH" == */../* || "$DESTINATION_PATH" == */.. ]]; then
+            echo "::error::Destination cannot contain parent-directory traversal."
+            exit 1
           fi
 
           # Use the SFTP subsystem directly. rsync requires a clean remote shell,
