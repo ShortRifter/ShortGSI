@@ -61,3 +61,17 @@ Downloads run on the public GitHub-hosted `ubuntu-24.04` runner and use aria2 wi
 PixelDrain single-file links in the form `pixeldrain.com/u/<file-id>` are automatically converted to `https://cdn.pixeldrain.eu.cc/<file-id>?download` before downloading. This is a third-party CDN endpoint, not an official PixelDrain domain; check important files with a trusted checksum where available.
 
 The upload uses rsync over SSH, which supports resuming interrupted large transfers. SourceForge does not replicate individual files larger than 10 GB to its download mirrors. Multiple extracted files appear as separate entries in the selected folder.
+
+
+## SourceForge bulk file manager
+
+The ShortGSI website uploader at \`/upload/\` can queue multiple SourceForge changes into one GitHub Actions run:
+
+- **Create folder** in the folder currently being browsed.
+- **Upload file** from a direct HTTP(S) URL, optionally extracting ZIP, GZ, XZ, TAR.GZ, TAR.XZ, or TAR archives.
+- **Delete selected files** and **delete selected empty folders**.
+- **Move selected files or folders** into the folder currently being browsed.
+
+The uploader shows an ordered action plan before dispatch. Review the plan, remove mistakes, then execute it as one workflow. The bulk workflow uses SFTP against \`frs.sourceforge.net\` and keeps SourceForge credentials in repository secrets. Folder deletion uses SFTP \`rmdir\`, so folders must be empty; queue child-file deletions before deleting their parent folders.
+
+The action plan is capped at 50 actions per run. The operations run sequentially and are not transactional: if one operation fails, earlier operations may already have completed. Always review the plan carefully before confirming.
