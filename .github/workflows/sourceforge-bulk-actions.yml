@@ -21,9 +21,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
-      SOURCEFORGE_USERNAME: \${{ secrets.SOURCEFORGE_USERNAME }}
-      SOURCEFORGE_PASSWORD: \${{ secrets.SOURCEFORGE_PASSWORD }}
-      ACTIONS_JSON: \${{ inputs.actions_json }}
+      SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
+      SOURCEFORGE_PASSWORD: ${{ secrets.SOURCEFORGE_PASSWORD }}
+      ACTIONS_JSON: ${{ inputs.actions_json }}
 
     steps:
       - name: Install SFTP tools
@@ -301,7 +301,7 @@ jobs:
       - name: Apply reviewed actions over SFTP
         shell: bash
         env:
-          BATCH_FILE: \${{ runner.temp }}/shortgsi-bulk/actions.sftp
+          BATCH_FILE: ${{ runner.temp }}/shortgsi-bulk/actions.sftp
         run: |
           set -Eeuo pipefail
           export SSHPASS="$SOURCEFORGE_PASSWORD"
