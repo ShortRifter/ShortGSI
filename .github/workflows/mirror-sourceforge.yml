@@ -8,29 +8,27 @@ on:
         required: true
         default: sourceforge
         type: choice
-        options:
-          - sourceforge
-          - huggingface
+        options: [sourceforge, huggingface]
       download_url:
         description: Direct HTTP(S) download URL
         required: true
         type: string
       destination_path:
-        description: Folder path in the selected destination (created if missing; blank means repository root)
+        description: Folder path in the destination (created if missing; blank means root)
         required: false
         default: Pixel/Mantainer/ShortRifter
         type: string
       filename:
-        description: Optional output filename (for extracted files, system.img defaults to the archive name)
+        description: Optional output filename (extracted system.img defaults to the archive name)
         required: false
         type: string
       notes:
-        description: "Optional Markdown notes saved as NOTES.md in the Hugging Face destination folder"
+        description: Optional Markdown notes, saved as <filename>.md (Hugging Face only)
         required: false
         default: ""
         type: string
       extract_archive:
-        description: Extract ZIP, GZ, XZ, TAR.GZ, or TAR.XZ before uploading
+        description: Extract ZIP, TAR, GZ, XZ, TAR.GZ or TAR.XZ before uploading
         required: false
         default: false
         type: boolean
@@ -44,566 +42,282 @@ concurrency:
 
 jobs:
   mirror:
-    name: Download and upload to selected host
+    name: Download and upload
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      DOWNLOAD_URL: ${{ inputs.download_url }}
-      SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
-      SOURCEFORGE_PASSWORD: ${{ secrets.SOURCEFORGE_PASSWORD }}
-      SSHPASS: ${{ secrets.SOURCEFORGE_PASSWORD }}
+      DOWNLOAD_DIR: ${{ github.workspace }}/dl
+      UPLOAD_DIR: ${{ github.workspace }}/up
 
     steps:
       - name: Install transfer tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends wget openssh-client sshpass rsync python3
+          sudo apt-get install -y --no-install-recommends wget openssh-client sshpass python3 python3-venv
 
-      - name: Configure SourceForge password authentication
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
-          raw_hosts="$RUNNER_TEMP/sourceforge-host-key.raw"
-          known_hosts="$RUNNER_TEMP/sourceforge-known-hosts"
-          if ! ssh-keyscan -T 15 -p 22 -t ed25519 frs.sourceforge.net > "$raw_hosts" 2>/dev/null || [[ ! -s "$raw_hosts" ]]; then
-            echo "::error::Could not retrieve the SourceForge FRS host key. Check whether SourceForge SSH is available and retry."
-            exit 1
-          fi
-          expected_fingerprint="SHA256:209BDmH3jsRyO9UeGPPgLWPSegKmYCBIya0nR/AWWCY"
-          mapfile -t fingerprints < <(ssh-keygen -lf "$raw_hosts" -E sha256 | awk '{print $2}')
-          if [[ ${#fingerprints[@]} -eq 0 ]]; then
-            echo "::error::Could not read the ED25519 fingerprint returned by frs.sourceforge.net."
-            exit 1
-          fi
-          for fingerprint in "${fingerprints[@]}"; do
-            if [[ "$fingerprint" != "$expected_fingerprint" ]]; then
-              echo "::error::SourceForge host-key fingerprint mismatch. Expected $expected_fingerprint; received $fingerprint. Refusing to connect."
-              exit 1
-            fi
-          done
-          awk '$2 == "ssh-ed25519" {print}' "$raw_hosts" > "$known_hosts"
-          test -s "$known_hosts"
-          ssh_config="$RUNNER_TEMP/sourceforge_ssh_config"
-          : "${SOURCEFORGE_PASSWORD:?Set SOURCEFORGE_PASSWORD in repository secrets}"
-          cat > "$ssh_config" <<EOF
-          Host frs.sourceforge.net
-            BatchMode no
-            PubkeyAuthentication no
-            PreferredAuthentications keyboard-interactive
-            PasswordAuthentication no
-            KbdInteractiveAuthentication yes
-            ChallengeResponseAuthentication yes
-            NumberOfPasswordPrompts 1
-            StrictHostKeyChecking yes
-            UserKnownHostsFile $known_hosts
-            GlobalKnownHostsFile /dev/null
-            ServerAliveInterval 30
-            ServerAliveCountMax 3
-          EOF
-          echo "Using SourceForge keyboard-interactive password authentication."
-          chmod 600 "$ssh_config"
-          echo "SOURCEFORGE_SSH_CONFIG=$ssh_config" >> "$GITHUB_ENV"
-          echo "Verified SourceForge FRS ED25519 host fingerprint: $expected_fingerprint"
-      
-      - name: Validate inputs and download
-        id: download
+      - name: Download and prepare files
+        id: prepare
         shell: bash
         env:
+          DOWNLOAD_URL: ${{ inputs.download_url }}
           DESTINATION_PATH: ${{ inputs.destination_path }}
           OUTPUT_FILENAME: ${{ inputs.filename }}
           EXTRACT_ARCHIVE: ${{ inputs.extract_archive }}
         run: |
           set -Eeuo pipefail
+          mkdir -p "$DOWNLOAD_DIR" "$UPLOAD_DIR"
 
-          # Validate the destination path and an optional filename override.
-          python3 <<'PY'
-          import os
-          import re
-          import sys
-          from urllib.parse import urlsplit
-
-          raw_url = os.environ.get("DOWNLOAD_URL", "").strip()
-          if not raw_url or any(ch in raw_url for ch in ("\n", "\r", "\x00")):
-              sys.exit("ERROR: enter a valid download URL.")
-
-          # Add HTTPS when the user omits the scheme. Keep an explicit HTTP/HTTPS.
-          # Reject other explicit schemes (for example ftp://) rather than rewriting them.
-          if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", raw_url):
-              raw_url = "https://" + raw_url.lstrip("/")
-          parsed = urlsplit(raw_url)
-          if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
-              sys.exit("ERROR: only HTTP and HTTPS download URLs are supported.")
-          if parsed.username or parsed.password:
-              sys.exit("ERROR: credentials must not be embedded in the URL.")
-
-          # Resolve public Telegram post links to media URLs exposed by Telegram's web preview.
-          host = (parsed.hostname or "").lower()
-          if host in ("t.me", "www.t.me", "telegram.me", "www.telegram.me"):
-              match = re.fullmatch(r"/(?:s/)?([A-Za-z0-9_]+)/([0-9]+)/?", parsed.path)
-              if not match:
-                  sys.exit("ERROR: Telegram links must point to one public channel post, e.g. t.me/channel/123.")
-              channel, message_id = match.groups()
-              preview_url = f"https://t.me/s/{channel}/{message_id}"
-              print(f"Resolving public Telegram post: {channel}/{message_id}")
-              try:
-                  from html.parser import HTMLParser
-                  from urllib.request import Request, urlopen
-                  class MediaParser(HTMLParser):
-                      def __init__(self):
-                          super().__init__()
-                          self.urls = []
-                      def handle_starttag(self, tag, attrs):
-                          attrs = dict(attrs)
-                          candidate = attrs.get("src") if tag in ("video", "audio", "source") else None
-                          if not candidate and tag == "a":
-                              href = attrs.get("href", "")
-                              if attrs.get("download") or re.search(r"[.](zip|7z|rar|gz|xz|tar|img|iso|apk|mp4|mkv|pdf)(?:$|[?])", href, re.I):
-                                  candidate = href
-                          if candidate and candidate.startswith("https://"):
-                              self.urls.append(candidate)
-                  request = Request(preview_url, headers={"User-Agent": "Mozilla/5.0"})
-                  with urlopen(request, timeout=30) as response:
-                      page = response.read(8 * 1024 * 1024).decode("utf-8", "replace")
-                  parser = MediaParser()
-                  parser.feed(page)
-                  candidates = list(dict.fromkeys(parser.urls))
-                  if len(candidates) != 1:
-                      sys.exit("ERROR: Telegram did not expose exactly one direct media URL in its public web preview. Private posts, document attachments, albums, or protected media may require Telegram account access.")
-                  raw_url = candidates[0]
-                  parsed = urlsplit(raw_url)
-                  print("Telegram post resolved to a direct media URL.")
-              except SystemExit:
-                  raise
-              except Exception as exc:
-                  sys.exit(f"ERROR: could not resolve Telegram post: {exc}")
-
-          # Convert PixelDrain single-file shares to the requested CDN endpoint.
-          host = (parsed.hostname or "").lower()
-          if host in ("pixeldrain.com", "www.pixeldrain.com"):
-              match = re.fullmatch(r"/u/([A-Za-z0-9_-]+)/?", parsed.path)
-              if not match:
-                  sys.exit("ERROR: PixelDrain links must use the single-file /u/<file-id> format.")
-              file_id = match.group(1)
-              raw_url = f"https://cdn.pixeldrain.eu.cc/{file_id}"
-              parsed = urlsplit(raw_url)
-              print(f"PixelDrain link converted to CDN URL for file {file_id}.")
-
-          allowed = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ +.,=+#~@!()-[]")
-          raw_path = os.environ.get("DESTINATION_PATH", "").strip()
-          if any(ch in raw_path for ch in ("\n", "\r", "\x00")):
-              sys.exit("ERROR: destination path contains an invalid control character.")
-          parts = raw_path.strip("/").split("/") if raw_path.strip("/") else []
-          for part in parts:
-              if (not part or part in (".", "..") or len(part) > 255
-                      or not all(ch in allowed for ch in part)
-                      or part.startswith((".", " ")) or part.endswith(" ")):
-                  sys.exit(f"ERROR: invalid destination folder component: {part!r}")
-
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"download_url={raw_url}\n")
-
-          override = os.environ.get("OUTPUT_FILENAME", "").strip()
-          if override:
-              if (override in (".", "..") or "/" in override or "\\" in override
-                      or len(override) > 255 or not all(ch in allowed for ch in override)
-                      or override.startswith((".", " ")) or override.endswith(" ")):
-                  sys.exit("ERROR: invalid filename override.")
-          PY
-
-          download_url=""
-          while IFS= read -r line; do
-            case "$line" in
-              download_url=*) download_url="${line#download_url=}" ;;
-            esac
-          done < "$GITHUB_OUTPUT"
-
-          download_dir="$RUNNER_TEMP/shortgsi_download"
-          mkdir -p "$download_dir"
-
-          # GNU Wget follows redirects and honours the server's Content-Disposition
-          # filename, preserving the source file's real extension.
-          wget_options=(
-            --content-disposition
-            --trust-server-names
-            --tries=5
-            --waitretry=3
-            --retry-connrefused
-            --connect-timeout=30
-            --timeout=60
-            --read-timeout=60
-            --progress=dot:giga
-            --directory-prefix="$download_dir"
-          )
-
-          echo "Downloading with Wget and preserving the server-provided filename..."
-          # Use the same Wget transfer path for every host, including PixelDrain.
-          # Wget will resume interrupted downloads when the server supports ranges.
-          wget "${wget_options[@]}" --continue "$download_url"
-
-          # Detect the actual downloaded name first. In extraction mode, keep the
-          # archive untouched and apply any filename override to the extracted file.
-          filename="$(python3 - "$download_dir" "$OUTPUT_FILENAME" "$EXTRACT_ARCHIVE" <<'PY'
-          import os
-          import sys
+          cat > "$RUNNER_TEMP/prepare.py" <<'PY'
+          import gzip, lzma, os, re, shutil, stat, subprocess, sys, tarfile, zipfile
+          from html.parser import HTMLParser
           from pathlib import Path
-
-          root = Path(sys.argv[1])
-          requested = sys.argv[2].strip()
-          extract_archive = sys.argv[3].strip().lower() == "true"
-          files = [
-              p for p in root.iterdir()
-              if p.is_file()
-          ]
-          if len(files) != 1:
-              raise SystemExit(
-                  "ERROR: could not determine one downloaded filename from the server response."
-              )
-
-          downloaded = files[0]
-          original = downloaded.name
-          lower = original.lower()
-          compound = (".tar.gz", ".tar.xz")
-          suffix = next((ext for ext in compound if lower.endswith(ext)), None)
-          if suffix is None:
-              suffix = downloaded.suffix
-
-          allowed = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ +.,=+#~@!()-[]")
-          if requested and not extract_archive:
-              # In non-extraction mode, rename the downloaded file while preserving its extension.
-              requested_lower = requested.lower()
-              requested_suffix = next((ext for ext in compound if requested_lower.endswith(ext)), None)
-              if requested_suffix is None:
-                  requested_suffix = Path(requested).suffix
-              stem = requested[:-len(requested_suffix)] if requested_suffix else requested
-              if (not stem or stem in (".", "..") or "/" in stem or "\\" in stem
-                      or len(stem) > 255 or not all(ch in allowed for ch in stem)
-                      or stem.startswith((".", " ")) or stem.endswith(" ")):
-                  raise SystemExit("ERROR: invalid filename override.")
-              if not suffix:
-                  suffix = requested_suffix
-              if not suffix:
-                  raise SystemExit(
-                      "ERROR: the server did not provide a file extension. "
-                      "Enter a filename including its extension, or use a URL that returns a filename."
-                  )
-              final_name = stem + suffix
-              target = root / final_name
-              if target != downloaded:
-                  if target.exists():
-                      raise SystemExit(f"ERROR: target filename already exists: {final_name}")
-                  downloaded.rename(target)
-              print(final_name)
-          else:
-              # Keep the archive's real server-provided name until extraction is complete.
-              if (not original or original in (".", "..") or "/" in original or "\\" in original
-                      or len(original) > 255 or not all(ch in allowed for ch in original)
-                      or original.startswith((".", " ")) or original.endswith(" ")):
-                  raise SystemExit(
-                      "ERROR: the server returned an unsupported filename. "
-                      "Enter a filename override in the workflow form."
-                  )
-              print(original)
-          PY
-          )"
-          echo "Final filename: $filename"
-          file_size="$(stat -c '%s' -- "$download_dir/$filename")"
-          {
-            echo "filename=$filename"
-            echo "destination_path=$DESTINATION_PATH"
-          } >> "$GITHUB_OUTPUT"
-
-          echo "Downloaded $filename ($file_size bytes)."
-          mkdir -p "$RUNNER_TEMP/shortgsi_upload"
-          if [[ "${EXTRACT_ARCHIVE,,}" == "true" ]]; then
-            echo "Extracting archive..."
-            python3 - "$RUNNER_TEMP/shortgsi_download/$filename" "$RUNNER_TEMP/shortgsi_upload" "$OUTPUT_FILENAME" <<'PY'
-          import gzip
-          import lzma
-          import stat
-          import sys
-          import tarfile
-          import zipfile
-          from pathlib import Path, PurePosixPath
-
-          LIMIT = 10_000_000_000
-          ALLOWED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ +.,=+#~@!()-[]")
+          from urllib.parse import urlsplit
+          from urllib.request import Request, urlopen
 
           def fail(message):
-              raise SystemExit(f"ERROR: {message}")
+              sys.exit(f"ERROR: {message}")
 
-          def safe_path(name):
-              if not name or "\\\\" in name or name.startswith("/"):
+          ALLOWED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ .,=+#~@!()-[]")
+
+          def valid(name):
+              return (bool(name) and len(name) <= 255 and all(c in ALLOWED for c in name)
+                      and not name.startswith((".", " ")) and not name.endswith(" "))
+
+          # URL
+          url = os.environ.get("DOWNLOAD_URL", "").strip()
+          if not url or any(c in url for c in "\r\n\0"):
+              fail("enter a valid download URL.")
+          if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url):
+              url = "https://" + url.lstrip("/")
+          parsed = urlsplit(url)
+          if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+              fail("only HTTP and HTTPS URLs are supported.")
+          if parsed.username or parsed.password:
+              fail("credentials must not be embedded in the URL.")
+          host = parsed.hostname.lower()
+
+          if host in ("t.me", "www.t.me", "telegram.me", "www.telegram.me"):
+              m = re.fullmatch(r"/(?:s/)?([A-Za-z0-9_]+)/([0-9]+)/?", parsed.path)
+              if not m:
+                  fail("Telegram links must point to one public post, e.g. t.me/channel/123.")
+
+              class Media(HTMLParser):
+                  def __init__(self):
+                      super().__init__()
+                      self.urls = []
+                  def handle_starttag(self, tag, attrs):
+                      a = dict(attrs)
+                      found = a.get("src") if tag in ("video", "audio", "source") else None
+                      if tag == "a":
+                          href = a.get("href") or ""
+                          if "download" in a or re.search(r"\.(zip|7z|rar|gz|xz|tar|img|iso|apk|mp4|mkv|pdf)($|\?)", href, re.I):
+                              found = href
+                      if found and found.startswith("https://"):
+                          self.urls.append(found)
+
+              request = Request(f"https://t.me/s/{m[1]}/{m[2]}", headers={"User-Agent": "Mozilla/5.0"})
+              with urlopen(request, timeout=30) as response:
+                  page = response.read(8 * 1024 * 1024).decode("utf-8", "replace")
+              media = Media()
+              media.feed(page)
+              found = list(dict.fromkeys(media.urls))
+              if len(found) != 1:
+                  fail("Telegram did not expose exactly one direct media URL for this post.")
+              url = found[0]
+          elif host in ("pixeldrain.com", "www.pixeldrain.com"):
+              m = re.fullmatch(r"/u/([A-Za-z0-9_-]+)/?", parsed.path)
+              if not m:
+                  fail("PixelDrain links must use the /u/<file-id> format.")
+              url = f"https://cdn.pixeldrain.eu.cc/{m[1]}"
+
+          # Destination folder (accepts the full SourceForge path too)
+          dest = os.environ.get("DESTINATION_PATH", "").strip().strip("/")
+          root_path = "home/frs/project/shortgsi"
+          if dest == root_path or dest.startswith(root_path + "/"):
+              dest = dest[len(root_path):].strip("/")
+          if dest and not all(valid(p) for p in dest.split("/")):
+              fail(f"invalid destination folder: {dest!r}")
+
+          requested = os.environ.get("OUTPUT_FILENAME", "").strip()
+          if requested and not valid(requested):
+              fail("invalid filename override.")
+          extract = os.environ.get("EXTRACT_ARCHIVE", "").lower() == "true"
+
+          # Download
+          download_dir = Path(os.environ["DOWNLOAD_DIR"])
+          upload_dir = Path(os.environ["UPLOAD_DIR"])
+          subprocess.run([
+              "wget", "--content-disposition", "--trust-server-names", "--tries=5",
+              "--waitretry=3", "--retry-connrefused", "--timeout=60",
+              "--progress=dot:giga", f"--directory-prefix={download_dir}", "--", url,
+          ], check=True)
+          files = [p for p in download_dir.iterdir() if p.is_file()]
+          if len(files) != 1:
+              fail("could not determine the downloaded file.")
+          source = files[0]
+
+          # Clean up server filenames instead of rejecting them
+          clean = "".join(c if c in ALLOWED else "_" for c in source.name).strip(" .")[-200:] or "download"
+          if clean != source.name:
+              source = source.rename(source.with_name(clean))
+
+          SUFFIXES = (".tar.gz", ".tar.xz", ".tgz", ".txz", ".zip", ".gz", ".xz", ".tar")
+
+          def split_name(name):
+              for s in SUFFIXES:
+                  if name.lower().endswith(s):
+                      return name[:-len(s)], name[-len(s):]
+              return Path(name).stem, Path(name).suffix
+
+          def target_for(name):
+              if "\\" in name or name.startswith("/"):
                   fail(f"unsafe archive path: {name!r}")
-              parts = [p for p in name.rstrip("/").split("/") if p not in ("", ".")]
-              if any(p == ".." for p in parts):
-                  fail(f"unsafe archive path: {name!r}")
+              parts = [p for p in name.split("/") if p not in ("", ".")]
               if not parts:
                   return None
-              for part in parts:
-                  if (len(part) > 255 or not all(c in ALLOWED for c in part)
-                          or part.startswith((".", " ")) or part.endswith(" ")):
-                      fail(f"invalid SourceForge path component: {part!r}")
-              return PurePosixPath(*parts)
+              if not all(valid(p) for p in parts):
+                  fail(f"unsupported archive path: {name!r}")
+              return upload_dir.joinpath(*parts)
 
-          def target_for(root, rel):
-              target = root.joinpath(*rel.parts)
-              if not target.resolve().is_relative_to(root.resolve()):
-                  fail(f"archive path escapes extraction folder: {rel}")
+          def save(stream, target):
               target.parent.mkdir(parents=True, exist_ok=True)
-              if target.exists():
-                  fail(f"duplicate archive output path: {rel}")
-              return target
-
-          def copy_member(stream, target, expected_size, total):
-              written = 0
               with target.open("xb") as out:
-                  while True:
-                      chunk = stream.read(1024 * 1024)
-                      if not chunk:
-                          break
-                      written += len(chunk)
-                      total[0] += len(chunk)
-                      out.write(chunk)
-              if expected_size is not None and written != expected_size:
-                  fail(f"truncated archive member: {target.name}")
-              return written
+                  shutil.copyfileobj(stream, out, 1024 * 1024)
 
-          def extract_zip(source, root, total):
-              count = 0
-              with zipfile.ZipFile(source) as archive:
-                  for info in archive.infolist():
-                      rel = safe_path(info.filename)
-                      if rel is None:
-                          continue
-                      mode = (info.external_attr >> 16) & 0xFFFF
-                      if stat.S_ISLNK(mode):
-                          fail(f"ZIP symlink is not allowed: {info.filename}")
-                      if info.is_dir():
-                          root.joinpath(*rel.parts).mkdir(parents=True, exist_ok=True)
-                          continue
-                      if mode and not (stat.S_ISREG(mode) or stat.S_IFMT(mode) == 0):
-                          fail(f"special ZIP entry is not allowed: {info.filename}")
-                      with archive.open(info, "r") as member:
-                          copy_member(member, target_for(root, rel), info.file_size, total)
-                      count += 1
-              return count
-
-          def extract_tar(source, root, total):
-              count = 0
-              with tarfile.open(source, "r:*") as archive:
-                  for member in archive:
-                      rel = safe_path(member.name)
-                      if rel is None:
-                          continue
-                      if member.isdir():
-                          root.joinpath(*rel.parts).mkdir(parents=True, exist_ok=True)
-                          continue
-                      if not member.isfile():
-                          fail(f"TAR links and special entries are not allowed: {member.name}")
-                      stream = archive.extractfile(member)
-                      if stream is None:
-                          fail(f"could not read TAR member: {member.name}")
-                      with stream:
-                          copy_member(stream, target_for(root, rel), member.size, total)
-                      count += 1
-              return count
-
-          def extract_single(source, root, total, suffix):
-              output_name = source.name[:-len(suffix)]
-              rel = safe_path(output_name)
-              if rel is None:
-                  fail("invalid compressed filename.")
-              opener = gzip.open if suffix == ".gz" else lzma.open
-              with opener(source, "rb") as stream:
-                  copy_member(stream, target_for(root, rel), None, total)
-              return 1
-
-          source = Path(sys.argv[1])
-          root = Path(sys.argv[2])
-          root.mkdir(parents=True, exist_ok=True)
-          name = source.name.lower()
-          total = [0]
-
-          try:
-              if name.endswith(".zip"):
-                  count = extract_zip(source, root, total)
-                  kind = "ZIP"
-              elif name.endswith((".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar")):
-                  count = extract_tar(source, root, total)
-                  kind = "TAR"
-              elif name.endswith(".gz"):
-                  count = extract_single(source, root, total, ".gz")
-                  kind = "GZ"
-              elif name.endswith(".xz"):
-                  count = extract_single(source, root, total, ".xz")
-                  kind = "XZ"
-              else:
-                  fail("unsupported extension. Use .zip, .gz, .xz, .tar.gz, .tar.xz, .tgz, .txz, or .tar.")
-          except (zipfile.BadZipFile, tarfile.TarError, OSError, EOFError, lzma.LZMAError) as exc:
-              fail(f"could not extract archive: {exc}")
-
-          if count == 0:
-              fail("archive contains no files.")
-
-          extracted = [p for p in root.rglob("*") if p.is_file()]
-          requested = sys.argv[3].strip()
-
-          # Remove the complete archive extension to derive a useful image name.
-          archive_stem = source.name
-          for suffix in (".tar.gz", ".tar.xz", ".tgz", ".txz", ".zip", ".gz", ".xz", ".tar"):
-              if archive_stem.lower().endswith(suffix):
-                  archive_stem = archive_stem[:-len(suffix)]
-                  break
-
-          if requested and len(extracted) != 1:
-              fail("a custom extracted filename can only be applied when the archive contains exactly one file.")
-
-          if len(extracted) == 1:
-              original = extracted[0]
-              stem = ""
+          if not extract:
+              name = source.name
               if requested:
-                  requested_path = Path(requested)
-                  stem = requested_path.stem if requested_path.suffix else requested
-              elif original.name.lower() == "system.img":
-                  stem = archive_stem
+                  stem, suffix = split_name(requested)
+                  real_suffix = split_name(source.name)[1]
+                  name = stem + (real_suffix or suffix)
+                  if not Path(name).suffix:
+                      fail("no file extension; include one in the filename field.")
+              # Move instead of copy to save runner disk space
+              shutil.move(source, upload_dir / name)
+          else:
+              stem, suffix = split_name(source.name)
+              suffix = suffix.lower()
+              if suffix == ".zip":
+                  with zipfile.ZipFile(source) as z:
+                      for info in z.infolist():
+                          target = target_for(info.filename)
+                          if target is None or info.is_dir():
+                              continue
+                          if stat.S_ISLNK(info.external_attr >> 16):
+                              fail("symlinks are not allowed.")
+                          with z.open(info) as stream:
+                              save(stream, target)
+              elif suffix in (".tar", ".tar.gz", ".tar.xz", ".tgz", ".txz"):
+                  with tarfile.open(source) as t:
+                      for member in t:
+                          target = target_for(member.name)
+                          if target is None or member.isdir():
+                              continue
+                          if not member.isfile():
+                              fail("links and special entries are not allowed.")
+                          with t.extractfile(member) as stream:
+                              save(stream, target)
+              elif suffix in (".gz", ".xz"):
+                  target = target_for(stem)
+                  if target is None:
+                      fail("invalid compressed filename.")
+                  opener = gzip.open if suffix == ".gz" else lzma.open
+                  with opener(source) as stream:
+                      save(stream, target)
+              else:
+                  fail("unsupported archive type.")
+              source.unlink()
 
-              if stem:
-                  if (not stem or stem in (".", "..") or "/" in stem or "\\" in stem
-                          or len(stem) > 255 or not all(c in ALLOWED for c in stem)
-                          or stem.startswith((".", " ")) or stem.endswith(" ")):
-                      fail("invalid custom or derived extracted filename.")
-                  target = original.with_name(stem + original.suffix)
-                  if target != original:
-                      if target.exists():
-                          fail(f"renamed extracted file already exists: {target.name}")
-                      original.rename(target)
-                      print(f"Renamed extracted file: {original.name} -> {target.name}")
+              extracted = [p for p in upload_dir.rglob("*") if p.is_file()]
+              if requested and len(extracted) != 1:
+                  fail("a custom filename needs an archive with exactly one file.")
+              if len(extracted) == 1:
+                  original = extracted[0]
+                  new_stem = ""
+                  if requested:
+                      new_stem = Path(requested).stem
+                  elif original.name.lower() == "system.img":
+                      new_stem = stem
+                  if new_stem:
+                      original.rename(original.with_name(new_stem + original.suffix))
 
-          print(f"Extracted {count} file(s), {total[0]} bytes from {kind}.")
-          PY
-            echo "Archive contents will be uploaded, preserving their folder structure."
-          else
-            cp -- "$RUNNER_TEMP/shortgsi_download/$filename" \
-              "$RUNNER_TEMP/shortgsi_upload/$filename"
-          fi
-
-          python3 - "$RUNNER_TEMP/shortgsi_upload" <<'PY'
-          import os
-          import sys
-          from pathlib import Path
-
-          root = Path(sys.argv[1])
-          files = [p for p in root.rglob("*") if p.is_file()]
+          files = [p for p in upload_dir.rglob("*") if p.is_file()]
           if not files:
-              raise SystemExit("ERROR: there are no files to upload.")
+              fail("there are no files to upload.")
           total = sum(p.stat().st_size for p in files)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"file_count={len(files)}\n")
-              out.write(f"total_bytes={total}\n")
+              out.write(f"destination_path={dest}\nfile_count={len(files)}\ntotal_bytes={total}\n")
           print(f"Ready to upload {len(files)} file(s), {total} bytes.")
           PY
+
+          python3 "$RUNNER_TEMP/prepare.py"
 
       - name: Upload to SourceForge
         if: inputs.upload_destination == 'sourceforge'
         shell: bash
         env:
-          DESTINATION_PATH: ${{ steps.download.outputs.destination_path }}
+          SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
+          SSHPASS: ${{ secrets.SOURCEFORGE_PASSWORD }}
+          DESTINATION_PATH: ${{ steps.prepare.outputs.destination_path }}
         run: |
           set -Eeuo pipefail
+          : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME secret}"
+          : "${SSHPASS:?Missing SOURCEFORGE_PASSWORD secret}"
 
-          : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
-          : "${SOURCEFORGE_SSH_CONFIG:?SourceForge SSH setup did not complete}"
-          : "${SOURCEFORGE_PASSWORD:?Missing SOURCEFORGE_PASSWORD repository secret}"
-
-          remote_root="/home/frs/project/shortgsi"
-          # Accept project-relative paths with or without leading/trailing slashes.
-          # Also accept the full absolute SourceForge project path.
-          DESTINATION_PATH="${DESTINATION_PATH%/}"
-          if [[ "$DESTINATION_PATH" == "$remote_root" ]]; then
-            DESTINATION_PATH=""
-          elif [[ "$DESTINATION_PATH" == "$remote_root"/* ]]; then
-            DESTINATION_PATH="${DESTINATION_PATH#"$remote_root"/}"
-          else
-            DESTINATION_PATH="${DESTINATION_PATH#/}"
-          fi
-          if [[ "$DESTINATION_PATH" == ".." || "$DESTINATION_PATH" == ../* || "$DESTINATION_PATH" == */../* || "$DESTINATION_PATH" == */.. ]]; then
-            echo "::error::Destination cannot contain parent-directory traversal."
+          known_hosts="$RUNNER_TEMP/known_hosts"
+          ssh-keyscan -T 15 -t ed25519 frs.sourceforge.net > "$known_hosts" 2>/dev/null || true
+          fingerprint="$(ssh-keygen -lf "$known_hosts" -E sha256 | awk '{print $2}' | sort -u)"
+          expected="SHA256:209BDmH3jsRyO9UeGPPgLWPSegKmYCBIya0nR/AWWCY"
+          if [[ "$fingerprint" != "$expected" ]]; then
+            echo "::error::Host key check failed (got '$fingerprint')."
             exit 1
           fi
 
-          # Use the SFTP subsystem directly. rsync requires a clean remote shell,
-          # but SourceForge's SSH login emits a missing-home-directory warning.
-          python3 - "$RUNNER_TEMP/shortgsi_upload" "$DESTINATION_PATH" "$RUNNER_TEMP/sourceforge-upload.sftp" <<'PY'
-          import sys
+          cat > "$RUNNER_TEMP/batch.py" <<'PY'
+          import os
           from pathlib import Path, PurePosixPath
 
-          local_root = Path(sys.argv[1])
-          destination = sys.argv[2].strip("/")
-          batch_path = Path(sys.argv[3])
-          remote_root = PurePosixPath("/home/frs/project/shortgsi")
-          remote_destination = remote_root.joinpath(*PurePosixPath(destination).parts) if destination else remote_root
+          local = Path(os.environ["UPLOAD_DIR"])
+          remote = PurePosixPath("/home/frs/project/shortgsi") / os.environ.get("DESTINATION_PATH", "")
 
-          def quote(value):
-              value = str(value)
-              if any(c in value for c in ('"', "\n", "\r", "\0")):
-                  raise SystemExit("ERROR: unsupported character in SFTP path.")
-              return '"' + value.replace('"', '\\"') + '"'
+          def q(value):
+              return f'"{value}"'
 
           commands = []
-          current = PurePosixPath("/")
-          for part in remote_destination.parts[1:]:
-              current = current / part
-              commands.append("-mkdir " + quote(current))
-
-          files = sorted(p for p in local_root.rglob("*") if p.is_file())
-          directories = sorted((p for p in local_root.rglob("*") if p.is_dir()),
-                               key=lambda p: (len(p.relative_to(local_root).parts), p.as_posix()))
-          for directory in directories:
-              relative = directory.relative_to(local_root).as_posix()
-              commands.append("-mkdir " + quote(remote_destination / relative))
-          for local_file in files:
-              relative = local_file.relative_to(local_root).as_posix()
-              commands.append("put -p " + quote(local_file) + " " + quote(remote_destination / relative))
-
-          if not files:
-              raise SystemExit("ERROR: there are no files to upload.")
-          batch_path.write_text("\n".join(commands) + "\n", encoding="utf-8")
-          print(f"Prepared SFTP upload: {len(files)} file(s), {len(commands)} operations.")
+          # Create each folder below the project root; "-" ignores "already exists"
+          current = PurePosixPath("/home/frs/project/shortgsi")
+          for part in remote.relative_to(current).parts:
+              current /= part
+              commands.append(f"-mkdir {q(current)}")
+          for d in sorted((p for p in local.rglob("*") if p.is_dir()), key=lambda p: len(p.parts)):
+              commands.append(f"-mkdir {q(remote / d.relative_to(local).as_posix())}")
+          for f in sorted(p for p in local.rglob("*") if p.is_file()):
+              commands.append(f"put {q(f)} {q(remote / f.relative_to(local).as_posix())}")
+          Path(os.environ["RUNNER_TEMP"], "upload.sftp").write_text("\n".join(commands) + "\n")
           PY
+          python3 "$RUNNER_TEMP/batch.py"
 
-          # The SourceForge host fingerprint was verified before authentication.
-          sshpass -e sftp -F "$SOURCEFORGE_SSH_CONFIG" -P 22 -b "$RUNNER_TEMP/sourceforge-upload.sftp" "$SOURCEFORGE_USERNAME@frs.sourceforge.net"
+          # BatchMode=no MUST come before -b. "sftp -b" otherwise forces
+          # BatchMode=yes, which blocks password login.
+          sshpass -e sftp \
+            -oBatchMode=no \
+            -oPubkeyAuthentication=no \
+            -oPreferredAuthentications=keyboard-interactive,password \
+            -oNumberOfPasswordPrompts=1 \
+            -oStrictHostKeyChecking=yes \
+            -oUserKnownHostsFile="$known_hosts" \
+            -oServerAliveInterval=30 \
+            -b "$RUNNER_TEMP/upload.sftp" \
+            "$SOURCEFORGE_USERNAME@frs.sourceforge.net"
 
-          file_count="${{ steps.download.outputs.file_count }}"
-          total_bytes="${{ steps.download.outputs.total_bytes }}"
-          dir_url="$(python3 - "$DESTINATION_PATH" <<'PY'
-          import sys
-          from urllib.parse import quote
-          path = sys.argv[1]
-          url = "https://sourceforge.net/projects/shortgsi/files/"
-          if path:
-              url += quote(path, safe="/") + "/"
-          print(url)
-          PY
-          )"
-
+          encoded="$(python3 -c 'import sys; from urllib.parse import quote; print(quote(sys.argv[1]))' "$DESTINATION_PATH")"
+          url="https://sourceforge.net/projects/shortgsi/files/${encoded:+$encoded/}"
           {
             echo "## SourceForge mirror complete"
-            echo
-            echo "- **Destination folder:** \`$DESTINATION_PATH\`"
-            echo "- **Files uploaded:** $file_count"
-            echo "- **Total size:** $total_bytes bytes"
-            if [[ "$file_count" == "1" ]]; then
-              uploaded_file="$(find "$RUNNER_TEMP/shortgsi_upload" -type f -printf '%P\n' | head -n 1)"
-              file_url="$dir_url$(python3 -c 'from urllib.parse import quote; import sys; print(quote(sys.argv[1], safe="/"))' "$uploaded_file")/download"
-              echo "- **Download:** $file_url"
-            else
-              echo "- **SourceForge folder:** $dir_url"
-            fi
+            echo "- Files: ${{ steps.prepare.outputs.file_count }}"
+            echo "- Bytes: ${{ steps.prepare.outputs.total_bytes }}"
+            echo "- Folder: $url"
           } >> "$GITHUB_STEP_SUMMARY"
-
-          echo "Upload complete: $dir_url"
 
       - name: Upload to Hugging Face
         if: inputs.upload_destination == 'huggingface'
@@ -611,90 +325,49 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPO_ID: ItsErstic/ShortGSI
-          DESTINATION_PATH: ${{ steps.download.outputs.destination_path }}
-          UPLOAD_DIR: ${{ runner.temp }}/shortgsi_upload
+          DESTINATION_PATH: ${{ steps.prepare.outputs.destination_path }}
           NOTES_CONTENT: ${{ inputs.notes }}
-          SOURCE_FILENAME: ${{ steps.download.outputs.filename }}
         run: |
           set -Eeuo pipefail
+          : "${HF_TOKEN:?Missing HF_TOKEN secret}"
 
-          : "${HF_TOKEN:?Missing HF_TOKEN repository secret}"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --upgrade "huggingface_hub[hf_xet]"
 
-          python3 -m pip install --upgrade "huggingface_hub[hf_xet]"
-
-          python3 <<'PY'
+          cat > "$RUNNER_TEMP/hf.py" <<'PY'
           import os
+          from pathlib import Path
           from huggingface_hub import HfApi
 
-          token = os.environ["HF_TOKEN"]
-          repo_id = os.environ["HF_REPO_ID"].strip()
-          upload_dir = os.environ["UPLOAD_DIR"]
-          destination = os.environ.get("DESTINATION_PATH", "").strip().strip("/")
-          notes_content = os.environ.get("NOTES_CONTENT", "")
+          upload = Path(os.environ["UPLOAD_DIR"])
+          notes = os.environ.get("NOTES_CONTENT", "").strip()
+          if notes:
+              # One note per uploaded file: system.img -> system.md
+              files = [f for f in upload.rglob("*") if f.is_file()]
+              targets = {f.with_suffix(".md") for f in files if f.suffix.lower() != ".md"}
+              for target in targets:
+                  if target.exists():
+                      raise SystemExit(f"ERROR: {target.name} already exists in the upload")
+                  target.write_text(notes + "\n", encoding="utf-8")
 
-          if notes_content.strip():
-              from pathlib import Path
-              uploaded_files = [path for path in Path(upload_dir).rglob("*") if path.is_file()]
-              uploaded_paths = {path.resolve() for path in uploaded_files}
-              note_paths = set()
-
-              # Create one sidecar for each uploaded file, using only its basename:
-              # system.img -> system.md. For archive uploads, each extracted file
-              # gets its own matching note in the same directory.
-              for uploaded_file in uploaded_files:
-                  if uploaded_file.suffix.lower() == ".md":
-                      continue
-                  notes_path = uploaded_file.with_name(uploaded_file.stem + ".md")
-                  if notes_path.resolve() in uploaded_paths and notes_path != uploaded_file:
-                      raise SystemExit(
-                          f"ERROR: cannot create notes for {uploaded_file.name}; "
-                          f"{notes_path.name} already exists as an uploaded file."
-                      )
-                  note_paths.add(notes_path)
-
-              note_text = notes_content.rstrip() + "\n"
-              for notes_path in sorted(note_paths):
-                  notes_path.write_text(note_text, encoding="utf-8")
-                  print(f"Created file notes: {notes_path.relative_to(Path(upload_dir))}")
-
-          api = HfApi(token=token)
-          api.create_repo(
-              repo_id=repo_id,
-              repo_type="dataset",
-              private=False,
-              exist_ok=True,
-          )
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          repo = os.environ["HF_REPO_ID"]
+          api.create_repo(repo, repo_type="dataset", exist_ok=True)
           api.upload_folder(
-              repo_id=repo_id,
+              repo_id=repo,
               repo_type="dataset",
-              folder_path=upload_dir,
-              path_in_repo=destination,
+              folder_path=upload,
+              path_in_repo=os.environ.get("DESTINATION_PATH", ""),
               commit_message="Upload files mirrored by ShortGSI",
           )
-
-          from pathlib import Path
-          files = [path for path in Path(upload_dir).rglob("*") if path.is_file()]
-          total_bytes = sum(path.stat().st_size for path in files)
-          print(f"Uploaded {len(files)} file(s), {total_bytes} bytes to https://huggingface.co/datasets/{repo_id}/tree/main")
           PY
+          "$RUNNER_TEMP/venv/bin/python" "$RUNNER_TEMP/hf.py"
 
-          file_count="$(find "$UPLOAD_DIR" -type f | wc -l | tr -d ' ')"
-          total_bytes="$(find "$UPLOAD_DIR" -type f -printf '%s\n' | awk '{ total += $1 } END { print total + 0 }')"
-          repo_url="https://huggingface.co/datasets/$HF_REPO_ID/tree/main"
-          if [[ -n "$DESTINATION_PATH" ]]; then
-            encoded_path="$(python3 -c 'from urllib.parse import quote; import sys; print(quote(sys.argv[1], safe="/"))' "$DESTINATION_PATH")"
-            repo_url="$repo_url/$encoded_path"
-          fi
-
+          encoded="$(python3 -c 'import sys; from urllib.parse import quote; print(quote(sys.argv[1]))' "$DESTINATION_PATH")"
+          url="https://huggingface.co/datasets/$HF_REPO_ID/tree/main${encoded:+/$encoded}"
           {
             echo "## Hugging Face upload complete"
-            echo
-            echo "- **Dataset repository:** [`$HF_REPO_ID`](https://huggingface.co/datasets/$HF_REPO_ID)"
-            echo "- **Destination folder:** `$DESTINATION_PATH`"
-            echo "- **Files uploaded:** $file_count"
-            echo "- **Total size:** $total_bytes bytes"
-            echo "- **Repository folder:** $repo_url"
+            echo "- Files: ${{ steps.prepare.outputs.file_count }}"
+            echo "- Bytes: ${{ steps.prepare.outputs.total_bytes }}"
+            echo "- Folder: $url"
           } >> "$GITHUB_STEP_SUMMARY"
-
-          echo "Upload complete: $repo_url"
-
