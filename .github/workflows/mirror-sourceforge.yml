@@ -67,7 +67,7 @@ jobs:
           : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
           : "${SOURCEFORGE_SSH_KEY:?Missing SOURCEFORGE_SSH_KEY repository secret}"
           key_file="$RUNNER_TEMP/shortgsi_sourceforge_ed25519"
-          printf '%s\\n' "$SOURCEFORGE_SSH_KEY" | tr -d '\\r' > "$key_file"
+          printf '%s\n' "$SOURCEFORGE_SSH_KEY" | tr -d '\r' > "$key_file"
           chmod 600 "$key_file"
           if ! ssh-keygen -y -P "" -f "$key_file" >/dev/null 2>&1; then
             echo "::error::SOURCEFORGE_SSH_KEY must contain a valid unencrypted OpenSSH private key. Register its matching public key with SourceForge."
