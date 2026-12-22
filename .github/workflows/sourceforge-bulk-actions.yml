@@ -39,7 +39,7 @@ jobs:
           : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
           : "${SOURCEFORGE_SSH_KEY:?Missing SOURCEFORGE_SSH_KEY repository secret}"
           key_file="$RUNNER_TEMP/shortgsi_sourceforge_ed25519"
-          printf '%s\\n' "$SOURCEFORGE_SSH_KEY" | tr -d '\\r' > "$key_file"
+          printf '%s\n' "$SOURCEFORGE_SSH_KEY" | tr -d '\r' > "$key_file"
           chmod 600 "$key_file"
           if ! ssh-keygen -y -P "" -f "$key_file" >/dev/null 2>&1; then
             echo "::error::SOURCEFORGE_SSH_KEY must contain a valid unencrypted OpenSSH private key. Register its matching public key with SourceForge."
@@ -408,7 +408,7 @@ jobs:
           config, username = sys.argv[2], sys.argv[3]
           for remote_path in paths:
               with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as batch:
-                  batch.write('ls "' + remote_path + '"\\n')
+                  batch.write('ls "' + remote_path + '"\n')
                   batch_path = batch.name
               try:
                   result = subprocess.run(
@@ -423,7 +423,7 @@ jobs:
                   raise SystemExit("ERROR: refusing to overwrite existing file: " + remote_path)
               if "no such file or directory" not in output:
                   raise SystemExit("ERROR: could not verify that the new file path is unused: " +
-                                   remote_path + "\\n" + output)
+                                   remote_path + "\n" + output)
           print("Verified all new-file paths are unused.")
           PY
           fi
