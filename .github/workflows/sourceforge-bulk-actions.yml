@@ -20,11 +20,6 @@ jobs:
     name: Apply reviewed SourceForge action plan
     runs-on: ubuntu-latest
     timeout-minutes: 180
-    env:
-      SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
-      SOURCEFORGE_PASSWORD: ${{ secrets.SOURCEFORGE_PASSWORD }}
-      SSHPASS: ${{ secrets.SOURCEFORGE_PASSWORD }}
-      ACTIONS_JSON: ${{ inputs.actions_json }}
 
     steps:
       - name: Install SFTP tools
@@ -32,406 +27,250 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends openssh-client sshpass wget python3
 
-      - name: Configure SourceForge password authentication
+      - name: Configure SourceForge login
         shell: bash
+        env:
+          SSH_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
         run: |
           set -Eeuo pipefail
-          : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
-          raw_hosts="$RUNNER_TEMP/sourceforge-host-key.raw"
-          known_hosts="$RUNNER_TEMP/sourceforge-known-hosts"
-          if ! ssh-keyscan -T 15 -p 22 -t ed25519 frs.sourceforge.net > "$raw_hosts" 2>/dev/null || [[ ! -s "$raw_hosts" ]]; then
-            echo "::error::Could not retrieve the SourceForge FRS host key. Check whether SourceForge SSH is available and retry."
+          known_hosts="$RUNNER_TEMP/known_hosts"
+          ssh-keyscan -T 15 -t ed25519 frs.sourceforge.net > "$known_hosts" 2>/dev/null || true
+          fingerprint="$(ssh-keygen -lf "$known_hosts" -E sha256 | awk '{print $2}' | sort -u)"
+          if [[ "$fingerprint" != "SHA256:209BDmH3jsRyO9UeGPPgLWPSegKmYCBIya0nR/AWWCY" ]]; then
+            echo "::error::Host key check failed (got '$fingerprint')."
             exit 1
           fi
-          expected_fingerprint="SHA256:209BDmH3jsRyO9UeGPPgLWPSegKmYCBIya0nR/AWWCY"
-          mapfile -t fingerprints < <(ssh-keygen -lf "$raw_hosts" -E sha256 | awk '{print $2}')
-          if [[ ${#fingerprints[@]} -eq 0 ]]; then
-            echo "::error::Could not read the ED25519 fingerprint returned by frs.sourceforge.net."
-            exit 1
+          if [[ -n "$SSH_KEY" ]]; then
+            (umask 077; printf '%s\n' "$SSH_KEY" | tr -d '\r' > "$RUNNER_TEMP/sf_key")
           fi
-          for fingerprint in "${fingerprints[@]}"; do
-            if [[ "$fingerprint" != "$expected_fingerprint" ]]; then
-              echo "::error::SourceForge host-key fingerprint mismatch. Expected $expected_fingerprint; received $fingerprint. Refusing to connect."
-              exit 1
-            fi
-          done
-          awk '$2 == "ssh-ed25519" {print}' "$raw_hosts" > "$known_hosts"
-          test -s "$known_hosts"
-          ssh_config="$RUNNER_TEMP/sourceforge_ssh_config"
-          : "${SOURCEFORGE_PASSWORD:?Set SOURCEFORGE_PASSWORD in repository secrets}"
-          cat > "$ssh_config" <<EOF
-          Host frs.sourceforge.net
-            BatchMode no
-            PubkeyAuthentication no
-            PreferredAuthentications keyboard-interactive
-            PasswordAuthentication no
-            KbdInteractiveAuthentication yes
-            ChallengeResponseAuthentication yes
-            NumberOfPasswordPrompts 1
-            StrictHostKeyChecking yes
-            UserKnownHostsFile $known_hosts
-            GlobalKnownHostsFile /dev/null
-            ServerAliveInterval 30
-            ServerAliveCountMax 3
-          EOF
-          echo "Using SourceForge keyboard-interactive password authentication."
-          chmod 600 "$ssh_config"
-          echo "SOURCEFORGE_SSH_CONFIG=$ssh_config" >> "$GITHUB_ENV"
-          echo "Verified SourceForge FRS ED25519 host fingerprint: $expected_fingerprint"
-      
-      - name: Validate, download, and prepare the action plan
-        id: prepare
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
 
-          python3 <<'PY'
-          import gzip
-          import json
-          import lzma
-          import os
-          import re
-          import stat
-          import subprocess
-          import tarfile
-          import zipfile
-          from pathlib import Path, PurePosixPath
+          # One login helper for every SFTP call: sf <batch-file>
+          cat > "$RUNNER_TEMP/sf" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME secret}"
+          common=(-oStrictHostKeyChecking=yes -oUserKnownHostsFile="$RUNNER_TEMP/known_hosts" -oServerAliveInterval=30)
+          target="$SOURCEFORGE_USERNAME@frs.sourceforge.net"
+          if [[ -s "$RUNNER_TEMP/sf_key" ]]; then
+            exec sftp "${common[@]}" -oIdentitiesOnly=yes -i "$RUNNER_TEMP/sf_key" -b "$1" "$target"
+          fi
+          : "${SSHPASS:?Set SOURCEFORGE_SSH_KEY or SOURCEFORGE_PASSWORD}"
+          # BatchMode=no must come before -b, which otherwise blocks passwords
+          exec sshpass -e sftp -oBatchMode=no -oPubkeyAuthentication=no \
+            -oPreferredAuthentications=keyboard-interactive,password \
+            -oNumberOfPasswordPrompts=1 "${common[@]}" -b "$1" "$target"
+          SH
+          chmod 700 "$RUNNER_TEMP/sf"
+
+      - name: Validate, download, and prepare the action plan
+        shell: bash
+        env:
+          ACTIONS_JSON: ${{ inputs.actions_json }}
+        run: |
+          set -Eeuo pipefail
+          cat > "$RUNNER_TEMP/plan.py" <<'PY'
+          import gzip, json, lzma, os, re, shutil, stat, subprocess, sys, tarfile, zipfile
+          from pathlib import Path
           from urllib.parse import urlsplit
 
           ROOT = "/home/frs/project/shortgsi"
           WORK = Path(os.environ["RUNNER_TEMP"]) / "shortgsi-bulk"
           WORK.mkdir(parents=True, exist_ok=True)
-          ALLOWED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ +.,=+#~@!()-[]")
-          MAX_ACTIONS = 50
-          MAX_EXTRACTED_BYTES = 10_000_000_000
+          ALLOWED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_ .,=+#~@!()-[]")
 
           def fail(message):
-              raise SystemExit("ERROR: " + message)
+              sys.exit("ERROR: " + message)
 
-          def valid_component(part):
-              return bool(part) and part not in (".", "..") and len(part) <= 255 and \
-                  all(ch in ALLOWED for ch in part) and not part.startswith((".", " ")) and not part.endswith(" ")
+          def valid(part):
+              return (bool(part) and len(part) <= 255 and all(c in ALLOWED for c in part)
+                      and not part.startswith((".", " ")) and not part.endswith(" "))
 
-          def valid_relative_path(value, allow_empty=False):
-              if value == "" and allow_empty:
-                  return True
-              if not isinstance(value, str) or not value or value.startswith("/") or "\\" in value or "\0" in value:
-                  return False
-              return all(valid_component(part) for part in value.split("/"))
+          def path_of(action, key, allow_empty=False):
+              value = action.get(key)
+              if allow_empty and value == "":
+                  return value
+              if not isinstance(value, str) or not all(valid(p) for p in value.split("/")):
+                  fail(f"invalid {key}: {value!r}")
+              return value
+
+          def remote(rel):
+              return f'"{ROOT}/{rel}"' if rel else f'"{ROOT}"'
+
+          def join(*parts):
+              return "/".join(p for p in parts if p)
+
+          batch, summary, new_files = [], [], []
+
+          def make_dirs(folder):
+              current = ""
+              for part in folder.split("/") if folder else []:
+                  current = join(current, part)
+                  batch.append("-mkdir " + remote(current))
+
+          def extract(archive, out):
+              def target(name):
+                  if "\\" in name or name.startswith("/"):
+                      fail(f"unsafe archive path {name!r}")
+                  parts = [p for p in name.split("/") if p not in ("", ".")]
+                  if not all(valid(p) for p in parts):
+                      fail(f"unsupported archive path {name!r}")
+                  return out.joinpath(*parts) if parts else None
+
+              total = 0
+              def save(stream, path):
+                  nonlocal total
+                  path.parent.mkdir(parents=True, exist_ok=True)
+                  with path.open("xb") as f:
+                      while chunk := stream.read(1024 * 1024):
+                          total += len(chunk)
+                          if total > 10_000_000_000:
+                              fail("extracted data exceeds 10 GB.")
+                          f.write(chunk)
+
+              name = archive.name.lower()
+              if name.endswith(".zip"):
+                  with zipfile.ZipFile(archive) as z:
+                      for info in z.infolist():
+                          path = target(info.filename)
+                          if path is None or info.is_dir():
+                              continue
+                          if stat.S_ISLNK(info.external_attr >> 16):
+                              fail("symlinks are not allowed.")
+                          with z.open(info) as stream:
+                              save(stream, path)
+              elif name.endswith((".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar")):
+                  with tarfile.open(archive) as t:
+                      for member in t:
+                          path = target(member.name)
+                          if path is None or member.isdir():
+                              continue
+                          if not member.isfile():
+                              fail("links and special entries are not allowed.")
+                          with t.extractfile(member) as stream:
+                              save(stream, path)
+              elif name.endswith((".gz", ".xz")):
+                  path = target(archive.name[:-3])
+                  if path is None:
+                      fail("invalid compressed filename.")
+                  opener = gzip.open if name.endswith(".gz") else lzma.open
+                  with opener(archive) as stream:
+                      save(stream, path)
+              else:
+                  fail("unsupported archive format.")
 
           try:
-              raw_actions = json.loads(os.environ.get("ACTIONS_JSON", ""))
-          except Exception as exc:
-              fail(f"Action plan is not valid JSON: {exc}")
+              actions = json.loads(os.environ["ACTIONS_JSON"])
+          except ValueError as exc:
+              fail(f"action plan is not valid JSON: {exc}")
+          if not isinstance(actions, list) or not 1 <= len(actions) <= 50:
+              fail("action plan must contain 1 to 50 actions.")
 
-          if not isinstance(raw_actions, list) or not 1 <= len(raw_actions) <= MAX_ACTIONS:
-              fail(f"Action plan must contain between 1 and {MAX_ACTIONS} actions.")
-
-          actions = []
-          for index, raw in enumerate(raw_actions, 1):
-              if not isinstance(raw, dict):
-                  fail(f"Action {index} is not an object.")
-              kind = raw.get("type")
-
+          for i, a in enumerate(actions, 1):
+              if not isinstance(a, dict):
+                  fail(f"action {i} is not an object.")
+              kind = a.get("type")
               if kind == "create_folder":
-                  path = raw.get("path")
-                  if not valid_relative_path(path):
-                      fail(f"Action {index}: invalid folder path.")
-                  actions.append({"type":kind, "path":path})
-
-              elif kind == "create_file":
-                  path = raw.get("path")
-                  if not valid_relative_path(path):
-                      fail(f"Action {index}: invalid file path.")
-                  local_file = WORK / f"create-file-{index:02d}"
-                  local_file.touch(exist_ok=False)
-                  actions.append({"type":kind, "path":path, "local":str(local_file)})
-
-              elif kind == "edit_file":
-                  path = raw.get("path")
-                  content = raw.get("content")
-                  if not valid_relative_path(path):
-                      fail(f"Action {index}: invalid file path.")
-                  if not isinstance(content, str) or "\0" in content:
-                      fail(f"Action {index}: edited content must be UTF-8 text without NUL characters.")
-                  encoded = content.encode("utf-8")
-                  if len(encoded) > 24 * 1024:
-                      fail(f"Action {index}: text edits are limited to 24 KiB.")
-                  local_file = WORK / f"edit-file-{index:02d}"
-                  with local_file.open("w", encoding="utf-8", newline="") as output:
-                      output.write(content)
-                  actions.append({"type":kind, "path":path, "local":str(local_file), "bytes":len(encoded)})
-
-              elif kind == "delete_file":
-                  path = raw.get("path")
-                  if not valid_relative_path(path):
-                      fail(f"Action {index}: invalid file path.")
-                  actions.append({"type":kind, "path":path})
-
-              elif kind == "delete_folder":
-                  path = raw.get("path")
-                  if not valid_relative_path(path):
-                      fail(f"Action {index}: invalid folder path.")
-                  actions.append({"type":kind, "path":path})
-
+                  path = path_of(a, "path")
+                  batch.append("mkdir " + remote(path))
+                  summary.append(f"Create folder: {path}")
+              elif kind in ("create_file", "edit_file"):
+                  path = path_of(a, "path")
+                  content = a.get("content") if kind == "edit_file" else ""
+                  if not isinstance(content, str) or "\0" in content or len(content.encode()) > 24 * 1024:
+                      fail(f"action {i}: content must be text up to 24 KiB.")
+                  local = WORK / f"file-{i:02d}"
+                  local.write_bytes(content.encode())
+                  batch.append(f'put "{local}" {remote(path)}')
+                  if kind == "create_file":
+                      new_files.append(f"{ROOT}/{path}")
+                  summary.append(f"{'Create empty' if kind == 'create_file' else 'Edit'} file: {path}")
+              elif kind in ("delete_file", "delete_folder"):
+                  path = path_of(a, "path")
+                  batch.append(("rm " if kind == "delete_file" else "rmdir ") + remote(path))
+                  summary.append(f"{'Delete file' if kind == 'delete_file' else 'Delete empty folder'}: {path}")
               elif kind == "move":
-                  source = raw.get("source")
-                  destination = raw.get("destination")
-                  if not valid_relative_path(source) or not valid_relative_path(destination, allow_empty=True):
-                      fail(f"Action {index}: invalid move source or destination folder.")
-                  if destination == source or (destination and destination.startswith(source + "/")):
-                      fail(f"Action {index}: cannot move a folder into itself or one of its descendants.")
-                  actions.append({"type":kind, "source":source, "destination":destination})
-
+                  source = path_of(a, "source")
+                  dest = path_of(a, "destination", True)
+                  if dest == source or dest.startswith(source + "/"):
+                      fail(f"action {i}: cannot move a folder into itself.")
+                  new = join(dest, source.split("/")[-1])
+                  batch.append(f"rename {remote(source)} {remote(new)}")
+                  summary.append(f"Move: {source} -> {new}")
               elif kind == "upload_file":
-                  destination = raw.get("destination")
-                  url = raw.get("url")
-                  extract = raw.get("extract") is True
-                  if not valid_relative_path(destination, allow_empty=True):
-                      fail(f"Action {index}: invalid upload destination folder.")
-                  if not isinstance(url, str) or any(ch in url for ch in ("\n", "\r", "\0")):
-                      fail(f"Action {index}: invalid download URL.")
+                  dest = path_of(a, "destination", True)
+                  url = a.get("url")
+                  if not isinstance(url, str) or not url or any(c in url for c in "\r\n\0"):
+                      fail(f"action {i}: invalid URL.")
                   if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url):
                       url = "https://" + url.lstrip("/")
                   parsed = urlsplit(url)
-                  if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
-                      fail(f"Action {index}: only HTTP and HTTPS URLs are supported.")
-                  if parsed.username or parsed.password:
-                      fail(f"Action {index}: credentials must not be embedded in the URL.")
-
-                  download_dir = WORK / f"download-{index:02d}"
-                  download_dir.mkdir(parents=True, exist_ok=True)
-                  subprocess.run([
-                      "wget", "--content-disposition", "--trust-server-names",
-                      "--tries=5", "--waitretry=3", "--retry-connrefused",
-                      "--connect-timeout=30", "--timeout=60", "--read-timeout=60",
-                      "--directory-prefix", str(download_dir), url
-                  ], check=True)
-
-                  downloaded = [p for p in download_dir.iterdir() if p.is_file()]
-                  if len(downloaded) != 1:
-                      fail(f"Action {index}: could not determine exactly one downloaded file.")
-                  archive = downloaded[0]
-                  if not extract:
-                      if not valid_component(archive.name):
-                          fail(f"Action {index}: downloaded filename is not supported by SourceForge: {archive.name!r}")
-                      upload_files = [(archive, archive.name)]
+                  if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+                      fail(f"action {i}: only plain HTTP(S) URLs are supported.")
+                  folder = WORK / f"download-{i:02d}"
+                  folder.mkdir()
+                  subprocess.run(["wget", "--content-disposition", "--trust-server-names", "--tries=5",
+                                  "--waitretry=3", "--retry-connrefused", "--timeout=60",
+                                  "--progress=dot:giga", f"--directory-prefix={folder}", "--", url], check=True)
+                  got = [p for p in folder.iterdir() if p.is_file()]
+                  if len(got) != 1:
+                      fail(f"action {i}: could not determine the downloaded file.")
+                  source = got[0]
+                  clean = "".join(c if c in ALLOWED else "_" for c in source.name).strip(" .")[-200:] or "download"
+                  if clean != source.name:
+                      source = source.rename(source.with_name(clean))
+                  if a.get("extract") is True:
+                      out = WORK / f"extract-{i:02d}"
+                      out.mkdir()
+                      extract(source, out)
+                      source.unlink()
                   else:
-                      extract_root = WORK / f"extract-{index:02d}"
-                      extract_root.mkdir(parents=True, exist_ok=True)
-                      total = [0]
-
-                      def safe_member(name):
-                          if not name or "\\" in name or name.startswith("/"):
-                              fail(f"Action {index}: unsafe archive path {name!r}.")
-                          parts = [p for p in name.rstrip("/").split("/") if p not in ("", ".")]
-                          if not parts or any(not valid_component(p) for p in parts) or any(p == ".." for p in parts):
-                              fail(f"Action {index}: unsupported archive path {name!r}.")
-                          return PurePosixPath(*parts)
-
-                      def target_for(relative):
-                          target = extract_root.joinpath(*relative.parts)
-                          if not target.resolve().is_relative_to(extract_root.resolve()):
-                              fail(f"Action {index}: archive path escapes the extraction folder.")
-                          target.parent.mkdir(parents=True, exist_ok=True)
-                          if target.exists():
-                              fail(f"Action {index}: duplicate archive output path {relative}.")
-                          return target
-
-                      def copy_stream(stream, target, expected=None):
-                          size = 0
-                          with target.open("xb") as output:
-                              while True:
-                                  chunk = stream.read(1024 * 1024)
-                                  if not chunk:
-                                      break
-                                  size += len(chunk)
-                                  total[0] += len(chunk)
-                                  if total[0] > MAX_EXTRACTED_BYTES:
-                                      fail(f"Action {index}: extracted data exceeds 10 GB.")
-                                  output.write(chunk)
-                          if expected is not None and size != expected:
-                              fail(f"Action {index}: truncated archive member {target.name}.")
-
-                      lower = archive.name.lower()
-                      if lower.endswith(".zip"):
-                          with zipfile.ZipFile(archive) as zf:
-                              for info in zf.infolist():
-                                  relative = safe_member(info.filename)
-                                  mode = (info.external_attr >> 16) & 0xFFFF
-                                  if stat.S_ISLNK(mode):
-                                      fail(f"Action {index}: ZIP symlinks are not allowed.")
-                                  if info.is_dir():
-                                      extract_root.joinpath(*relative.parts).mkdir(parents=True, exist_ok=True)
-                                      continue
-                                  if mode and not (stat.S_ISREG(mode) or stat.S_IFMT(mode) == 0):
-                                      fail(f"Action {index}: special ZIP entries are not allowed.")
-                                  with zf.open(info) as stream:
-                                      copy_stream(stream, target_for(relative), info.file_size)
-                      elif lower.endswith((".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar")):
-                          with tarfile.open(archive, "r:*") as tf:
-                              for member in tf:
-                                  relative = safe_member(member.name)
-                                  if member.isdir():
-                                      extract_root.joinpath(*relative.parts).mkdir(parents=True, exist_ok=True)
-                                      continue
-                                  if not member.isfile():
-                                      fail(f"Action {index}: TAR links and special entries are not allowed.")
-                                  stream = tf.extractfile(member)
-                                  if stream is None:
-                                      fail(f"Action {index}: could not read TAR member.")
-                                  with stream:
-                                      copy_stream(stream, target_for(relative), member.size)
-                      elif lower.endswith(".gz"):
-                          relative = safe_member(archive.name[:-3])
-                          with gzip.open(archive, "rb") as stream:
-                              copy_stream(stream, target_for(relative))
-                      elif lower.endswith(".xz"):
-                          relative = safe_member(archive.name[:-3])
-                          with lzma.open(archive, "rb") as stream:
-                              copy_stream(stream, target_for(relative))
-                      else:
-                          fail(f"Action {index}: unsupported archive format for extraction.")
-
-                      upload_files = []
-                      for local in extract_root.rglob("*"):
-                          if local.is_file():
-                              relative = local.relative_to(extract_root).as_posix()
-                              if not all(valid_component(p) for p in relative.split("/")):
-                                  fail(f"Action {index}: extracted filename is not supported by SourceForge.")
-                              upload_files.append((local, relative))
-                      if not upload_files:
-                          fail(f"Action {index}: archive contained no files.")
-
-                  actions.append({
-                      "type":kind,
-                      "destination":destination,
-                      "files":[{"local":str(local), "relative":relative} for local, relative in upload_files]
-                  })
-
+                      out = folder
+                  files = sorted(p for p in out.rglob("*") if p.is_file())
+                  if not files:
+                      fail(f"action {i}: nothing to upload.")
+                  # Create the destination folder too, not only subfolders
+                  make_dirs(dest)
+                  for f in files:
+                      rel = join(dest, f.relative_to(out).as_posix())
+                      make_dirs(rel.rpartition("/")[0])
+                      batch.append(f'put "{f}" {remote(rel)}')
+                  summary.append(f"Upload {len(files)} file(s) into: {dest or '/'}")
               else:
-                  fail(f"Action {index}: unsupported action type {kind!r}.")
+                  fail(f"action {i}: unsupported type {kind!r}.")
 
-          batch = []
-          summary = []
-
-          def remote(relative):
-              return ROOT + ("/" + relative if relative else "")
-
-          def q(value):
-              # Every remote path component is restricted to characters safe inside double quotes.
-              return '"' + value + '"'
-
-          for index, action in enumerate(actions, 1):
-              kind = action["type"]
-              if kind == "create_folder":
-                  batch.append("mkdir " + q(remote(action["path"])))
-                  summary.append(f"{index}. Create folder: {action['path']}")
-              elif kind == "create_file":
-                  batch.append("put -p " + q(action["local"]) + " " + q(remote(action["path"])))
-                  summary.append(f"{index}. Create empty file: {action['path']}")
-              elif kind == "edit_file":
-                  batch.append("put -p " + q(action["local"]) + " " + q(remote(action["path"])))
-                  summary.append(f"{index}. Edit text file ({action['bytes']} bytes): {action['path']}")
-              elif kind == "delete_file":
-                  batch.append("rm " + q(remote(action["path"])))
-                  summary.append(f"{index}. Delete file: {action['path']}")
-              elif kind == "delete_folder":
-                  batch.append("rmdir " + q(remote(action["path"])))
-                  summary.append(f"{index}. Delete empty folder: {action['path']}")
-              elif kind == "move":
-                  source_name = action["source"].split("/")[-1]
-                  destination_path = "/".join(filter(None, [action["destination"], source_name]))
-                  batch.append("rename " + q(remote(action["source"])) + " " + q(remote(destination_path)))
-                  summary.append(f"{index}. Move: {action['source']} → {destination_path}")
-              elif kind == "upload_file":
-                  destination = action["destination"]
-                  summary.append(f"{index}. Upload {len(action['files'])} file(s) into: {destination or '/'}")
-                  for item in action["files"]:
-                      relative = item["relative"]
-                      remote_file = remote("/".join(filter(None, [destination, relative])))
-                      # Create every extracted subfolder from shallowest to deepest.
-                      # The leading '-' keeps processing if a directory already exists.
-                      prefix = []
-                      for part in relative.split("/")[:-1]:
-                          prefix.append(part)
-                          nested_relative = "/".join(filter(None, [destination, "/".join(prefix)]))
-                          batch.append("-mkdir " + q(remote(nested_relative)))
-                      batch.append("put -p " + q(item["local"]) + " " + q(remote_file))
-
-          if not batch:
-              fail("The action plan did not produce any operations.")
-
-          batch_path = WORK / "actions.sftp"
-          batch_path.write_text("\n".join(batch) + "\n", encoding="utf-8")
-          create_file_paths = [ROOT + "/" + action["path"] for action in actions if action["type"] == "create_file"]
-          (WORK / "create-files.txt").write_text(
-              "\n".join(create_file_paths) + ("\n" if create_file_paths else ""),
-              encoding="utf-8"
-          )
-          summary_path = WORK / "summary.txt"
-          summary_path.write_text("\n".join(summary) + "\n", encoding="utf-8")
-          print("Prepared action plan:")
-          print(summary_path.read_text())
-          print(f"SFTP batch contains {len(batch)} command(s).")
+          (WORK / "actions.sftp").write_text("\n".join(batch) + "\n")
+          (WORK / "create-files.txt").write_text("".join(p + "\n" for p in new_files))
+          (WORK / "summary.txt").write_text("".join(f"{n}. {s}\n" for n, s in enumerate(summary, 1)))
+          print((WORK / "summary.txt").read_text())
           PY
-
-          echo "action_count=$(python3 -c 'import json,os; print(len(json.loads(os.environ["ACTIONS_JSON"])))')" >> "$GITHUB_OUTPUT"
+          python3 "$RUNNER_TEMP/plan.py"
 
       - name: Apply reviewed actions over SFTP
         shell: bash
         env:
-          BATCH_FILE: ${{ runner.temp }}/shortgsi-bulk/actions.sftp
+          SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
+          SSHPASS: ${{ secrets.SOURCEFORGE_PASSWORD }}
         run: |
           set -Eeuo pipefail
-          : "${SOURCEFORGE_SSH_CONFIG:?SourceForge SSH configuration was not created}"
+          work="$RUNNER_TEMP/shortgsi-bulk"
 
-          # Avoid replacing an existing file when the requested operation is "create empty file".
-          if [[ -s "$RUNNER_TEMP/shortgsi-bulk/create-files.txt" ]]; then
-            python3 - "$RUNNER_TEMP/shortgsi-bulk/create-files.txt" "$SOURCEFORGE_SSH_CONFIG" "$SOURCEFORGE_USERNAME" <<'PY'
-          import subprocess
-          import sys
-          import tempfile
-          from pathlib import Path
+          # "Create empty file" must not overwrite an existing file
+          while IFS= read -r path; do
+            printf 'ls "%s"\n' "$path" > "$work/check.sftp"
+            if output="$("$RUNNER_TEMP/sf" "$work/check.sftp" 2>&1)"; then
+              echo "::error::Refusing to overwrite existing file: $path"
+              exit 1
+            fi
+            # Newer OpenSSH says: Can't ls: "<path>" not found
+            if ! grep -Eqi "no such file or directory|can't ls: .* not found" <<<"$output"; then
+              echo "$output"
+              exit 1
+            fi
+          done < "$work/create-files.txt"
 
-          paths = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
-          config, username = sys.argv[2], sys.argv[3]
-          for remote_path in paths:
-              with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as batch:
-                  batch.write('ls "' + remote_path + '"\n')
-                  batch_path = batch.name
-              try:
-                  command = ["sftp", "-F", config, "-P", "22", "-b", batch_path,
-                             username + "@frs.sourceforge.net"]
-                  if not __import__("os").environ.get("SOURCEFORGE_SSH_KEY"):
-                      command[0:0] = ["sshpass", "-e"]
-                  result = subprocess.run(command, text=True, capture_output=True)
-              finally:
-                  Path(batch_path).unlink(missing_ok=True)
-              output = (result.stdout + result.stderr).lower()
-              if result.returncode == 0:
-                  raise SystemExit("ERROR: refusing to overwrite existing file: " + remote_path)
-              if "no such file or directory" not in output:
-                  raise SystemExit("ERROR: could not verify that the new file path is unused: " +
-                                   remote_path + "\n" + output)
-          print("Verified all new-file paths are unused.")
-          PY
-          fi
-
-          # The SourceForge host fingerprint was verified before authentication.
-          if [[ -n "${SOURCEFORGE_SSH_KEY:-}" ]]; then
-            sftp -F "$SOURCEFORGE_SSH_CONFIG" -P 22 -b "$BATCH_FILE" "$SOURCEFORGE_USERNAME@frs.sourceforge.net"
-          else
-            sshpass -e sftp -F "$SOURCEFORGE_SSH_CONFIG" -P 22 -b "$BATCH_FILE" "$SOURCEFORGE_USERNAME@frs.sourceforge.net"
-          fi
+          "$RUNNER_TEMP/sf" "$work/actions.sftp"
 
           {
             echo "## SourceForge bulk action plan completed"
-            echo
-            echo "The following actions were executed in order:"
-            echo
-            sed 's/^/- /' "$RUNNER_TEMP/shortgsi-bulk/summary.txt"
-            echo
-            echo "Folder deletion uses SFTP rmdir and therefore only succeeds for empty folders."
+            sed 's/^/- /' "$work/summary.txt"
           } >> "$GITHUB_STEP_SUMMARY"
