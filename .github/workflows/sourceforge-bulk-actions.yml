@@ -407,7 +407,6 @@ jobs:
         run: |
           set -Eeuo pipefail
           : "${SOURCEFORGE_SSH_CONFIG:?SourceForge SSH configuration was not created}"
-          : "${SOURCEFORGE_PASSWORD:?Missing SOURCEFORGE_PASSWORD repository secret}"
 
           # Avoid replacing an existing file when the requested operation is "create empty file".
           if [[ -s "$RUNNER_TEMP/shortgsi-bulk/create-files.txt" ]]; then
@@ -424,11 +423,11 @@ jobs:
                   batch.write('ls "' + remote_path + '"\n')
                   batch_path = batch.name
               try:
-                  result = subprocess.run(
-                      ["sshpass", "-e", "sftp", "-F", config, "-P", "22", "-b", batch_path,
-                       username + "@frs.sourceforge.net"],
-                      text=True, capture_output=True
-                  )
+                  command = ["sftp", "-F", config, "-P", "22", "-b", batch_path,
+                             username + "@frs.sourceforge.net"]
+                  if not __import__("os").environ.get("SOURCEFORGE_SSH_KEY"):
+                      command[0:0] = ["sshpass", "-e"]
+                  result = subprocess.run(command, text=True, capture_output=True)
               finally:
                   Path(batch_path).unlink(missing_ok=True)
               output = (result.stdout + result.stderr).lower()
