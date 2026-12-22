@@ -50,13 +50,71 @@ jobs:
     env:
       DOWNLOAD_URL: ${{ inputs.download_url }}
       SOURCEFORGE_USERNAME: ${{ secrets.SOURCEFORGE_USERNAME }}
-      SOURCEFORGE_PASSWORD: ${{ secrets.SOURCEFORGE_PASSWORD }}
 
     steps:
       - name: Install transfer tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends wget openssh-client rsync sshpass python3
+          sudo apt-get install -y --no-install-recommends wget openssh-client rsync python3
+
+      - name: Configure verified SourceForge SSH access
+        if: inputs.upload_destination == 'sourceforge'
+        shell: bash
+        env:
+          SOURCEFORGE_SSH_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
+        run: |
+          set -Eeuo pipefail
+          : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
+          : "${SOURCEFORGE_SSH_KEY:?Missing SOURCEFORGE_SSH_KEY repository secret}"
+          key_file="$RUNNER_TEMP/shortgsi_sourceforge_ed25519"
+          printf '%s\\n' "$SOURCEFORGE_SSH_KEY" | tr -d '\\r' > "$key_file"
+          chmod 600 "$key_file"
+          if ! ssh-keygen -y -P "" -f "$key_file" >/dev/null 2>&1; then
+            echo "::error::SOURCEFORGE_SSH_KEY must contain a valid unencrypted OpenSSH private key. Register its matching public key with SourceForge."
+            exit 1
+          fi
+          raw_hosts="$RUNNER_TEMP/sourceforge-host-key.raw"
+          known_hosts="$RUNNER_TEMP/sourceforge-known-hosts"
+          if ! ssh-keyscan -T 15 -p 22 -t ed25519 frs.sourceforge.net > "$raw_hosts" 2>/dev/null || [[ ! -s "$raw_hosts" ]]; then
+            echo "::error::Could not retrieve the SourceForge FRS host key. Check whether SourceForge SSH is available and retry."
+            exit 1
+          fi
+          expected_fingerprint="SHA256:209BDmH3jsRyO9UeGPPgLWPSegKmYCBIya0nR/AWWCY"
+          mapfile -t fingerprints < <(ssh-keygen -lf "$raw_hosts" -E sha256 | awk '{print $2}')
+          if [[ ${#fingerprints[@]} -eq 0 ]]; then
+            echo "::error::Could not read the ED25519 fingerprint returned by frs.sourceforge.net."
+            exit 1
+          fi
+          for fingerprint in "${fingerprints[@]}"; do
+            if [[ "$fingerprint" != "$expected_fingerprint" ]]; then
+              echo "::error::SourceForge host-key fingerprint mismatch. Expected $expected_fingerprint; received $fingerprint. Refusing to connect."
+              exit 1
+            fi
+          done
+          awk '$2 == "ssh-ed25519" {print}' "$raw_hosts" > "$known_hosts"
+          test -s "$known_hosts"
+          ssh_config="$RUNNER_TEMP/sourceforge_ssh_config"
+          cat > "$ssh_config" <<EOF
+          IgnoreUnknown WarnWeakCrypto
+          Host frs.sourceforge.net
+            IdentityFile $key_file
+            IdentitiesOnly yes
+            BatchMode yes
+            PubkeyAuthentication yes
+            PreferredAuthentications publickey
+            PasswordAuthentication no
+            KbdInteractiveAuthentication no
+            StrictHostKeyChecking yes
+            UserKnownHostsFile $known_hosts
+            GlobalKnownHostsFile /dev/null
+            ServerAliveInterval 30
+            ServerAliveCountMax 3
+            WarnWeakCrypto no-pq-kex
+          EOF
+          chmod 600 "$ssh_config"
+          ssh -G -F "$ssh_config" frs.sourceforge.net >/dev/null
+          echo "SOURCEFORGE_SSH_CONFIG=$ssh_config" >> "$GITHUB_ENV"
+          echo "Verified SourceForge FRS ED25519 host fingerprint: $expected_fingerprint"
 
       - name: Validate inputs and download
         id: download
@@ -465,7 +523,7 @@ jobs:
           set -Eeuo pipefail
 
           : "${SOURCEFORGE_USERNAME:?Missing SOURCEFORGE_USERNAME repository secret}"
-          : "${SOURCEFORGE_PASSWORD:?Missing SOURCEFORGE_PASSWORD repository secret}"
+          : "${SOURCEFORGE_SSH_CONFIG:?SourceForge SSH setup did not complete}"
 
           remote_root="/home/frs/project/shortgsi/"
           remote_dir="${remote_root%/}"
@@ -473,22 +531,14 @@ jobs:
             remote_dir="$remote_dir/$DESTINATION_PATH"
           fi
 
-          export SSHPASS="$SOURCEFORGE_PASSWORD"
-
-          # rsync creates nested folders during transfer. Its remote pre-command
-          # creates the user-selected root path if it does not exist yet.
-          # FRS supports rsync over SSH; password is supplied via sshpass.
-          # TEMPORARY: host-key verification is disabled at the user's request.
-          # Re-enable server identity verification after the SourceForge connection issue is resolved.
-          ssh_transport="sshpass -e ssh -p 22 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o PubkeyAuthentication=no -o PreferredAuthentications=keyboard-interactive,password -o KbdInteractiveAuthentication=yes -o PasswordAuthentication=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3"
+          # Host and account keys were configured and verified in the SSH setup step.
+          ssh_transport="ssh -F $SOURCEFORGE_SSH_CONFIG -p 22"
 
           rsync -avP --partial --human-readable \
             -e "$ssh_transport" \
             --rsync-path="mkdir -p '$remote_dir' && rsync" \
             -- "$RUNNER_TEMP/shortgsi_upload/" \
             "$SOURCEFORGE_USERNAME@frs.sourceforge.net:'$remote_dir/'"
-
-          unset SSHPASS
 
           file_count="${{ steps.download.outputs.file_count }}"
           total_bytes="${{ steps.download.outputs.total_bytes }}"
