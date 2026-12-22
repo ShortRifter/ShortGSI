@@ -42,17 +42,9 @@ Open **Settings → Secrets and variables → Actions → Repository secrets** a
 | Secret | Value |
 | --- | --- |
 | `SOURCEFORGE_USERNAME` | Your SourceForge login username |
-| `SOURCEFORGE_SSH_KEY` | A dedicated OpenSSH private key for GitHub Actions |
+| `SOURCEFORGE_PASSWORD` | Your SourceForge account password |
 
-Generate a dedicated key for automated transfers:
-
-```bash
-ssh-keygen -t ed25519 -C "ShortGSI GitHub Actions" -N "" -f shortgsi_sourceforge_ed25519
-```
-
-Add the contents of `shortgsi_sourceforge_ed25519.pub` to your SourceForge account's [SSH Keys settings](https://sourceforge.net/auth/shell_services). Add the full private-key file `shortgsi_sourceforge_ed25519` as the `SOURCEFORGE_SSH_KEY` repository secret. **Never upload the private key to SourceForge or commit it to GitHub.** The `SOURCEFORGE_USERNAME` secret must belong to the same SourceForge account that owns the public key.
-
-The workflows pin the ED25519 host fingerprint published by SourceForge and use the matching private key. They suppress only OpenSSH's post-quantum warning for this legacy endpoint; the server itself still needs a cryptographic upgrade. The old `SOURCEFORGE_PASSWORD` secret is no longer used.
+Both the SourceForge mirror workflow and the bulk file-manager workflow use password authentication over SFTP/SSH. No SSH key generation or public-key registration is required. The workflows still verify SourceForge's published ED25519 server fingerprint before connecting.
 
 You must be a SourceForge project member and have project-admin or release-technician permission to manage the project's files.
 
