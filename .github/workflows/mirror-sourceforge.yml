@@ -515,19 +515,16 @@ jobs:
           : "${SOURCEFORGE_PASSWORD:?Missing SOURCEFORGE_PASSWORD repository secret}"
 
           remote_root="/home/frs/project/shortgsi"
+          # Accept project-relative paths with or without leading/trailing slashes.
+          # Also accept the full absolute SourceForge project path.
           DESTINATION_PATH="${DESTINATION_PATH%/}"
-          case "$DESTINATION_PATH" in
-            "$remote_root")
-              DESTINATION_PATH=""
-              ;;
-            "$remote_root"/*)
-              DESTINATION_PATH="${DESTINATION_PATH#"$remote_root"/}"
-              ;;
-            /*)
-              echo "::error::Absolute destination must be inside $remote_root"
-              exit 1
-              ;;
-          esac
+          if [[ "$DESTINATION_PATH" == "$remote_root" ]]; then
+            DESTINATION_PATH=""
+          elif [[ "$DESTINATION_PATH" == "$remote_root"/* ]]; then
+            DESTINATION_PATH="${DESTINATION_PATH#"$remote_root"/}"
+          else
+            DESTINATION_PATH="${DESTINATION_PATH#/}"
+          fi
           if [[ "$DESTINATION_PATH" == ".." || "$DESTINATION_PATH" == ../* || "$DESTINATION_PATH" == */../* || "$DESTINATION_PATH" == */.. ]]; then
             echo "::error::Destination cannot contain parent-directory traversal."
             exit 1
